@@ -15,7 +15,10 @@ PROFILE = 'PPh21 Employee Tax Profile'
 
 
 class Box(dict):
-    def __getattr__(self, key): return self.get(key)
+    def __getattr__(self, key):
+        # Python 3.10 copy/pickle probe dunder hooks such as __getstate__ via getattr.
+        if key.startswith('__') and key.endswith('__'): raise AttributeError(key)
+        return self.get(key)
     def __setattr__(self, key, value): self[key] = value
 
 

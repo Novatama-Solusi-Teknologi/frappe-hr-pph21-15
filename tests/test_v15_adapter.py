@@ -24,7 +24,10 @@ ALLOWANCE, TAX, REFUND = 'PPh21 Tunjangan Pajak', 'PPh21 Potongan Pajak', 'PPh21
 COMPONENTS = {ALLOWANCE: ('Earning', 'PPH21_TAX_ALLOW', 1), TAX: ('Deduction', 'PPH21_TAX', 0), REFUND: ('Earning', 'PPH21_TAX_REFUND', 0)}
 
 class Box(dict):
-    def __getattr__(self, key): return self.get(key)
+    def __getattr__(self, key):
+        # Python 3.10 copy/pickle probe dunder hooks such as __getstate__ via getattr.
+        if key.startswith('__') and key.endswith('__'): raise AttributeError(key)
+        return self.get(key)
     def __setattr__(self, key, value): self[key] = value
     def set(self, key, value): self[key] = value
     def precision(self, key): return 2
@@ -51,11 +54,14 @@ class Environment:
         }
         self.salary_components['Utang BPJS Perusahaan']=Box(name='Utang BPJS Perusahaan',type='Deduction',salary_component_abbr='UBPJS',do_not_include_in_total=1,do_not_include_in_accounts=0,accounts=[Box(company='PT PUP',account='Liability BPJS')])
         self.locked, self.newer = False, False
+        # Off-cycle fixtures: Additional Salary rows, slips already holding them, Payroll Entries.
+        self.additional_salaries, self.taken, self.payroll_entries = [], set(), {}
         self.frappe = types.ModuleType('frappe')
         self.frappe.db = Box(get_value=self.get_value, exists=lambda *a: self.newer, sql=self.sql)
+        self.frappe.get_cached_value = lambda *a, **k: 0
         self.frappe.throw = fail
         self.frappe.get_doc = lambda dt, name, **kw: (self.component(name) if self.setup.component_role(name) in COMPONENTS else self.salary_components.get(name,Box(name=name,type='Earning',do_not_include_in_total=0))) if dt=='Salary Component' else Box(name=name,company='PT PUP',root_type='Expense' if 'Expense' in name else 'Liability',is_group=0,disabled=0,account_currency='IDR') if dt=='Account' else {'Employee':self.employee, 'PPh21 Settings':self.settings, 'PPh21 Employee Tax Profile':self.profile, 'Salary Structure':self.structure}[dt]
-        self.frappe.get_all = lambda *a, **k: self.history
+        self.frappe.get_all = self.get_all
         self.utils = types.ModuleType('frappe.utils')
         self.utils.getdate, self.utils.flt, self.utils.cint = getdate, flt, lambda x: int(x or 0)
         self.setup = types.ModuleType('frappe_hr_pph21.setup')
@@ -69,7 +75,22 @@ class Environment:
         ns={'frappe':self.frappe,'sha256':sha256,'NONCASH_OFFSET':'PPh21 Utang Noncash','component_role':self.setup.component_role,'is_tax_component':self.setup.is_tax_component}
         exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in helper_names],type_ignores=[]),'setup.py','exec'),ns)
         for key in helper_names: setattr(self.setup,key,ns[key])
+    def get_all(self, dt=None, filters=None, pluck=None, **kw):
+        if dt=='Additional Salary':
+            return [a.name for a in self.additional_salaries if a.name in filters['name'][1] and a.off_cycle]
+        if dt=='Salary Detail':
+            return [name for name in filters['additional_salary'][1] if name in self.taken]
+        return self.history
+    def get_additional_salaries(self, employee, start, end, component_type):
+        return [Box(a) for a in self.additional_salaries
+                if a.table==component_type and getdate(start) <= a.payroll_date <= getdate(end)]
+    def component_data(self, name):
+        master=self.salary_components.get(name,Box())
+        return Box(salary_component=name,abbr=name.upper(),depends_on_payment_days=master.get('depends_on_payment_days',0),
+                   do_not_include_in_total=0,do_not_include_in_accounts=0,is_tax_applicable=1,is_flexible_benefit=0,
+                   variable_based_on_taxable_salary=0,exempted_from_income_tax=0)
     def get_value(self, dt, filters, field, **kw):
+        if dt=='Payroll Entry': return self.payroll_entries.get(filters,{}).get(field,0)
         if dt=='Employee': return self.employee.get(field)
         if dt=='Company': return 'IDR'
         if dt=='PPh21 Settings': return 'PT PUP'
@@ -113,8 +134,12 @@ def load_controller(env):
     exec(compile(ast.Module(body=methods,type_ignores=[]),SOURCE,'exec'),ns)
     salary = types.ModuleType('hrms.payroll.doctype.salary_slip.salary_slip')
     salary.SalarySlip = type('V15Base',(Base,),{n:ns[n] for n in names})
+    salary.get_salary_component_data = env.component_data
+    additional = types.ModuleType('hrms.payroll.doctype.additional_salary.additional_salary')
+    additional.get_additional_salaries = env.get_additional_salaries
     spec = importlib.util.spec_from_file_location('pph21_adapter_contract',ROOT/'frappe_hr_pph21/overrides/salary_slip.py')
-    with patch.dict(sys.modules,{'frappe':env.frappe,'frappe.utils':env.utils,'frappe_hr_pph21.setup':env.setup,'hrms.payroll.doctype.salary_slip.salary_slip':salary}):
+    with patch.dict(sys.modules,{'frappe':env.frappe,'frappe.utils':env.utils,'frappe_hr_pph21.setup':env.setup,'hrms.payroll.doctype.salary_slip.salary_slip':salary,
+                                   'hrms.payroll.doctype.additional_salary.additional_salary':additional}):
         helper_spec=importlib.util.spec_from_file_location('settings_adapter_test',ROOT/'frappe_hr_pph21/settings.py')
         helper=importlib.util.module_from_spec(helper_spec);helper_spec.loader.exec_module(helper)
         with patch.dict(sys.modules, {'frappe_hr_pph21.settings':helper}):
@@ -599,7 +624,8 @@ class V15AdapterTest(unittest.TestCase):
             clone=Box(old);clone.update(name=name,**changes);records.append(clone)
         fields=['name','employee','company','docstatus','start_date','end_date','posting_date',
                 'pph21_tax_year','pph21_tax_month','pph21_tax_profile','pph21_tax_gross','pph21_tax_allowance',
-                'pph21_tax_deductions','pph21_tax_withholding','pph21_tax_refund','pph21_tax_final','pph21_tax_snapshot']
+                'pph21_tax_deductions','pph21_tax_withholding','pph21_tax_refund','pph21_tax_final','pph21_tax_snapshot',
+                'pph21_tax_base','pph21_tax_method','pph21_tax_sequence','pph21_off_cycle']
         db=sqlite3.connect(':memory:');self.addCleanup(db.close);db.row_factory=sqlite3.Row
         db.execute('CREATE TABLE `tabSalary Slip` ('+', '.join(fields)+')')
         for record in records:

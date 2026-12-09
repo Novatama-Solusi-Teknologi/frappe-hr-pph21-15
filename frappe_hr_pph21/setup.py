@@ -116,6 +116,8 @@ def sync_custom_fields():
         ("pph21_tax_payment_date", "Tanggal Pembayaran (Posting Date)", "Date", None),
         ("pph21_tax_month", "Masa Pajak", "Int", None),
         ("pph21_tax_final", "Masa Pajak Terakhir", "Check", None),
+        ("pph21_off_cycle", "Payroll Off-Cycle", "Check", None),
+        ("pph21_tax_sequence", "Urutan Slip dalam Masa", "Int", None),
         ("pph21_tax_category", "Kategori TER", "Data", None),
         ("pph21_tax_method", "Metode Pajak", "Data", None),
         ("pph21_tax_rule", "Versi Aturan", "Data", None),
@@ -159,6 +161,10 @@ def sync_custom_fields():
             item.update(hidden=1, unique=1, allow_on_submit=1)
         if name == "pph21_tax_snapshot":
             item["hidden"] = 1
+        if name == "pph21_off_cycle":
+            # Copied from the Payroll Entry on every validation, never typed.
+            item.update(default="0", in_standard_filter=1,
+                        description="Slip dari Payroll Entry Off-Cycle PPh21; hanya berisi Additional Salary off-cycle.")
         fields.append(item)
         previous = name
     create_custom_fields({
@@ -170,6 +176,14 @@ def sync_custom_fields():
             insert_after="account", in_list_view=1,
             description="Untuk Earning noncash: Account biasa adalah beban; pilih akun Liability Company yang sama untuk kredit utang. Tidak memerlukan komponen pasangan.")],
         "Salary Slip": fields,
+        "Payroll Entry": [dict(fieldname="pph21_off_cycle", label="Off-Cycle PPh21 (Gaji ke-13/Bonus)",
+            fieldtype="Check", default="0", insert_after="payroll_frequency",
+            description="Slip terpisah dari gaji reguler periode yang sama. Hanya memproses Additional Salary "
+                        "yang dicentang Off-Cycle PPh21; PPh21 dihitung atas total bruto masa.")],
+        "Additional Salary": [dict(fieldname="pph21_off_cycle", label="Off-Cycle PPh21",
+            fieldtype="Check", default="0", insert_after="payroll_date", depends_on="eval:!doc.is_recurring",
+            description="Dibayar melalui Payroll Entry Off-Cycle PPh21 (misalnya Gaji ke-13), bukan slip gaji reguler. "
+                        "Payroll Date harus berada di periode Payroll Entry off-cycle.")],
     }, update=True)
 
 

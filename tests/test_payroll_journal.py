@@ -49,7 +49,7 @@ def journal_contract(slip, env, employee_wise=False, extra_slips=(), repeat=Fals
         raise AssertionError(dt)
     frappe = types.SimpleNamespace(db=types.SimpleNamespace(get_value=get_value,
         get_single_value=lambda *a: int(employee_wise)), get_cached_value=get_value,
-        get_precision=lambda *a: 2, _dict=adapter.Box, throw=adapter.fail,
+        get_precision=lambda *a: 2, _dict=adapter.Box, throw=adapter.fail, whitelist=lambda *a, **k: (lambda fn: fn),
         get_doc=lambda dt,name,**kw: next(d for d in slips if d.name==name) if dt=="Salary Slip" else env.frappe.get_doc(dt,name,**kw))
     ns = {'frappe': frappe, 'flt': adapter.flt, 'cint': lambda v: int(v or 0), '_': lambda s: s,
           'erpnext': types.SimpleNamespace(get_company_currency=lambda c: 'IDR'),

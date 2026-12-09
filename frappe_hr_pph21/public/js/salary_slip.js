@@ -67,7 +67,9 @@
         const period = `${months[Number(data.month) - 1] || "Masa belum tercatat"} ${data.year ?? ""}`;
         const cards = `<div class="pph21-grid">${card("Tunjangan PPh21", result.allowance)}${card("PPh21 dipotong", result.withholding)}${card("PPh21 dikembalikan", result.refund)}</div>`;
         const notice = dirty ? '<div class="pph21-note">Form memiliki perubahan yang belum disimpan. Angka di bawah berasal dari kertas kerja terakhir; simpan dan hitung ulang sebelum memeriksa hasil akhir.</div>' : "";
-        const header = `<div class="pph21-head"><div><div class="pph21-eyebrow">Kertas kerja PPh21</div><h3>${escape(period)}</h3><div class="pph21-muted">${escape(data.company)}</div></div><div><span class="pph21-badge">${escape(data.method)}</span><span class="pph21-badge">${final ? "Rekonsiliasi masa terakhir" : "TER bulanan"}</span></div></div>`;
+        const offCycle = data.off_cycle === true || data.off_cycle === 1 || data.off_cycle === "1";
+        const samePeriod = Array.isArray(data.same_period_slips) ? data.same_period_slips.map(escape) : [];
+        const header = `<div class="pph21-head"><div><div class="pph21-eyebrow">Kertas kerja PPh21</div><h3>${escape(period)}</h3><div class="pph21-muted">${escape(data.company)}</div></div><div><span class="pph21-badge">${escape(data.method)}</span><span class="pph21-badge">${final ? "Rekonsiliasi masa terakhir" : "TER bulanan"}</span>${offCycle ? '<span class="pph21-badge">Off-cycle</span>' : ""}</div></div>`;
         if (compact) return `${css}<div class="pph21-sheet">${notice}${header}${cards}<p class="pph21-muted" style="margin-top:12px">Buka tombol Kertas Kerja PPh 21 untuk rincian komponen dan perhitungan.</p></div>`;
         const calculation = final ? [
             row("Bruto setahun termasuk tunjangan pajak", money(result.annual_gross)),
@@ -79,6 +81,15 @@
             row("PPh21 neto masa sebelumnya", money(result.prior_tax)),
             row("PPh21 dipotong masa ini", money(result.withholding), true),
             row("Kelebihan potong dikembalikan", money(result.refund)),
+        ] : samePeriod.length ? [
+            row("Bruto sebelum tunjangan pajak slip ini", money(result.base_gross)),
+            row("Bruto sebelum tunjangan pajak slip lain pada masa yang sama", money(data.same_period_base)),
+            row("Bruto gabungan masa yang dikenakan TER (termasuk tunjangan)", money(result.period_taxable_gross), true),
+            row("Tarif efektif rata-rata (TER) atas bruto gabungan", percent(result.rate)),
+            row("PPh21 seluruh masa setelah pembulatan", money(result.period_tax)),
+            row("PPh21 sudah dipotong slip lain pada masa yang sama", money(result.period_prior_tax)),
+            row("Tunjangan PPh21 slip ini", money(result.allowance)),
+            row("PPh21 dipotong slip ini", money(result.withholding), true),
         ] : [
             row("Bruto sebelum tunjangan pajak", money(result.base_gross)),
             row("Tunjangan PPh21", money(result.allowance)),
@@ -86,6 +97,7 @@
             row("Tarif efektif rata-rata (TER)", percent(result.rate)),
             row("PPh21 dipotong setelah pembulatan", money(result.withholding), true),
         ];
+        const samePeriodNote = samePeriod.length ? `<div class="pph21-note">Masa ini juga memuat slip submitted lain: ${samePeriod.join(", ")}. ${final ? "Rekonsiliasi tahunan sudah memperhitungkan slip tersebut sebagai masa sebelumnya." : "TER dihitung atas total bruto masa; slip ini memotong selisih PPh21 masa dengan PPh21 yang sudah dipotong."} Batalkan slip dalam satu masa dari urutan terakhir.</div>` : "";
         const treatments = {"Taxable Cash":"Objek pajak · tunai", "Taxable Noncash":"Objek pajak · noncash", "Non Taxable":"Nonobjek pajak", "Annual Deduction":"Pengurang tahunan", "Ignore":"Tidak memengaruhi pajak"};
         const components = Array.isArray(data.components) ? data.components.filter(object) : [];
         const componentRows = components.map(c => `<tr><td>${escape(c.component)}${c.additional_salary ? `<div class="pph21-muted">Additional Salary: ${escape(c.additional_salary)}</div>` : ""}</td><td>${escape(c.table === "earnings" ? "Penghasilan" : c.table === "deductions" ? "Potongan" : "—")}</td><td>${escape(treatments[c.treatment] || c.treatment)}</td><td class="pph21-amount">${escape(money(c.amount))}</td></tr>`).join("");
@@ -98,7 +110,7 @@
         return `${css}<article class="pph21-sheet">${notice}${header}${cards}
             <dl class="pph21-grid">${meta("Karyawan", data.employee)}${meta("PTKP / kategori TER", `${data.ptkp_status ?? "—"} / ${data.category ?? "—"}`)}${meta("Pengaturan PPh21", data.settings_name || data.settings)}${meta("Tanggal pembayaran", date(data.payment_date))}${meta("Periode kerja", `${date(data.payroll_start_date)} – ${date(data.payroll_end_date)}`)}${meta("Pembulatan pajak", data.rounding)}</dl>
             <p class="pph21-muted">${escape(basis)}</p>
-            <h4>${final ? "Rekonsiliasi pajak tahunan" : "Perhitungan masa ini"}</h4>${table(calculation)}
+            <h4>${final ? "Rekonsiliasi pajak tahunan" : "Perhitungan masa ini"}</h4>${samePeriodNote}${table(calculation)}
             <div class="pph21-note">${final ? "Masa terakhir menggunakan perhitungan pajak tahunan dikurangi pajak neto masa sebelumnya. Selisih lebih potong ditampilkan sebagai pengembalian." : data.method === "Gross Up" ? "Tunjangan pajak menambah bruto dan sudah diperhitungkan dalam PPh21 masa ini. Nilai tunjangan sama dengan PPh21 yang dipotong." : "Metode Gross: PPh21 dipotong dari penghasilan pegawai."}</div>
             <h4>Komponen penghasilan dan potongan</h4><p class="pph21-muted">Nominal setelah perhitungan payroll/prorata. Komponen pajak otomatis ditampilkan pada ringkasan di atas. Noncash menambah bruto pajak tanpa menambah pembayaran tunai.</p>
             <div class="pph21-scroll"><table class="pph21-components"><thead><tr><th scope="col">Komponen</th><th scope="col">Jenis</th><th scope="col">Perlakuan pajak</th><th scope="col" class="pph21-amount">Nominal</th></tr></thead><tbody>${componentRows || '<tr><td colspan="4">Rincian komponen tidak tersedia pada kertas kerja ini.</td></tr>'}</tbody></table></div>

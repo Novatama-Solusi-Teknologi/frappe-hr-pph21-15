@@ -83,6 +83,13 @@ class Result:
     annual_tax: Decimal = ZERO
     prior_tax: Decimal = ZERO
     iterations: int = 0
+    # Several slips in one tax month (regular + off-cycle): TER applies to the
+    # month's total. Zero when this slip is the only payment of the month.
+    period_base_gross: Decimal = ZERO
+    period_taxable_gross: Decimal = ZERO
+    period_tax: Decimal = ZERO
+    period_prior_allowance: Decimal = ZERO
+    period_prior_tax: Decimal = ZERO
 
     def as_dict(self):
         return {key: str(value) if isinstance(value, Decimal) else value
@@ -115,6 +122,32 @@ def monthly(base_gross, status, method="Gross Up", rounding="Floor IDR"):
     rate = ter_rate(gross, category)
     tax = round_tax(gross * rate, rounding)
     return Result(base, allowance, gross, tax, ZERO, rate=rate)
+
+
+def monthly_period(base_gross, status, method="Gross Up", rounding="Floor IDR",
+                   prior_base=ZERO, prior_allowance=ZERO, prior_tax=ZERO):
+    """TER for one more payment in a tax month that already has submitted slips.
+
+    TER is applied to the month's total gross, so this slip withholds the month's
+    total tax minus tax already withheld by the earlier slips of the same month.
+    Gross-up likewise pays only the increase of the month's tax allowance.
+    """
+    base = nonnegative(base_gross, "Bruto")
+    prior_base = nonnegative(prior_base, "Bruto slip sebelumnya pada masa yang sama")
+    prior_allowance = nonnegative(prior_allowance, "Tunjangan pajak slip sebelumnya pada masa yang sama")
+    prior_tax = nonnegative(prior_tax, "PPh slip sebelumnya pada masa yang sama")
+    if not prior_base and not prior_allowance and not prior_tax:
+        return monthly(base, status, method, rounding)
+    total = monthly(prior_base + base, status, method, rounding)
+    allowance = total.allowance - prior_allowance
+    tax = total.withholding - prior_tax
+    if allowance < 0 or tax < 0:
+        raise ValueError("PPh21 masa gabungan lebih kecil dari pajak slip sebelumnya pada masa yang sama; "
+                         "periksa slip submitted pada masa ini.")
+    return Result(base, allowance, base + allowance, tax, ZERO, rate=total.rate,
+                  period_base_gross=total.base_gross, period_taxable_gross=total.taxable_gross,
+                  period_tax=total.withholding, period_prior_allowance=prior_allowance,
+                  period_prior_tax=prior_tax)
 
 
 def annual_liability(gross, annual_deductions, status, employment_months, rounding="Floor IDR"):

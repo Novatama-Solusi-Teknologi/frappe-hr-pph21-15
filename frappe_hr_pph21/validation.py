@@ -1,5 +1,5 @@
 import frappe
-from frappe.utils import getdate
+from frappe.utils import cint, getdate
 
 from frappe_hr_pph21.setup import component_role, component_has_submitted_slips, is_noncash_offset, is_tax_component, validate_noncash_account
 
@@ -13,7 +13,20 @@ def validate_salary_structure(doc, method=None):
 def validate_additional_salary(doc, method=None):
     if component_role(doc.salary_component) or is_tax_component(doc.salary_component) or is_noncash_offset(doc.salary_component):
         frappe.throw("Komponen pajak/pasangan noncash tidak boleh dimasukkan melalui Additional Salary.")
-    if not doc.employee or not frappe.db.get_value("Employee", doc.employee, "pph21_enabled"):
+    enabled = doc.employee and frappe.db.get_value("Employee", doc.employee, "pph21_enabled")
+    if cint(doc.get("pph21_off_cycle")):
+        # Paid only by a Payroll Entry marked PPh21 Off-Cycle (e.g. Gaji ke-13),
+        # never by the regular slip, so the regular-slip lock below does not apply.
+        if not enabled:
+            frappe.throw("Additional Salary off-cycle hanya untuk pegawai dengan PPh21 Enabled.")
+        if doc.get("is_recurring"):
+            frappe.throw("Additional Salary off-cycle tidak boleh recurring; buat satu dokumen per pembayaran.")
+        if not doc.get("payroll_date"):
+            frappe.throw("Isi Payroll Date Additional Salary off-cycle di dalam periode Payroll Entry off-cycle.")
+        if cint(frappe.db.get_value("Salary Component", doc.salary_component, "depends_on_payment_days")):
+            frappe.throw(f"{doc.salary_component}: komponen off-cycle tidak boleh Depends on Payment Days.")
+        return
+    if not enabled:
         return
     # Prevent bonuses being added after the month's canonical slip is posted.
     if doc.get("is_recurring"):
@@ -25,8 +38,10 @@ def validate_additional_salary(doc, method=None):
     if frappe.db.exists("Salary Slip", {
         "employee": doc.employee, "company": doc.company, "docstatus": 1,
         "start_date": ["<=", end], "end_date": [">=", start], "pph21_tax_profile": ["is", "set"],
+        "pph21_off_cycle": 0,
     }):
-        frappe.throw("Masa pajak sudah memiliki slip submitted. Batalkan/amend slip sebelum menambah penghasilan masa tersebut.")
+        frappe.throw("Masa pajak sudah memiliki slip submitted. Batalkan/amend slip sebelum menambah penghasilan masa tersebut, "
+                     "atau centang Off-Cycle PPh21 untuk membayarnya melalui Payroll Entry off-cycle.")
 
 
 def validate_generated_component(doc, method=None):

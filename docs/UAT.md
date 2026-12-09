@@ -247,3 +247,23 @@ penanggung jawab payroll. Cocokkan juga format/pembulatan dengan pelaporan pajak
   validasi server yang sama.
 - Formula Salary Structure/Additional Salary tetap mengikuti sumbernya. Periksa
   bahwa pengguna memakai komponen manual terpisah untuk tambahan di luar struktur.
+
+## Tambahan UAT 0.11.0: payroll off-cycle (Gaji ke-13)
+
+- Setelah migrate, Payroll Entry dan Additional Salary menampilkan **Off-Cycle PPh21**;
+  Salary Slip menampilkan **Payroll Off-Cycle** dan **Urutan Slip dalam Masa** (read only).
+- Buat Additional Salary "Gaji ke-13" (Taxable Cash, tanpa payment days) dengan Off-Cycle
+  PPh21 untuk beberapa pegawai. Recurring, pegawai non-PPh21, atau komponen berbasis
+  payment days harus ditolak.
+- Jalankan payroll reguler Juni: slip reguler tidak memuat Gaji ke-13.
+- Buat Payroll Entry off-cycle periode Juni: Get Employees hanya memuat pegawai dengan
+  Gaji ke-13 off-cycle yang belum dibayar, tanpa pemeriksaan absensi. Slip hanya berisi
+  Gaji ke-13 dan komponen PPh21; jurnal dan Bank Entry terpisah dari payroll reguler.
+- Cocokkan PPh21 slip reguler + slip off-cycle dengan TER atas total bruto Juni (contoh di
+  UPGRADE_0_11.md) untuk Gross dan Gross Up. Ulangi dengan off-cycle disubmit lebih dulu.
+- Jalankan run off-cycle kedua di Juni tanpa Additional Salary baru: tidak ada pegawai.
+- Batalkan slip urutan 1 saat slip urutan 2 masih submitted: harus ditolak. Batalkan
+  urutan 2, lalu urutan 1: berhasil. Slip Juli submitted menghalangi pembatalan slip Juni.
+- Desember: slip reguler lalu off-cycle (dan sebaliknya); PPh setahun pada slip terakhir
+  mencakup keduanya, total potong/refund sesuai rekonsiliasi satu slip gabungan.
+- PPh21 Register: kedua slip tampil per masa dengan kolom Off-Cycle dan Urutan.

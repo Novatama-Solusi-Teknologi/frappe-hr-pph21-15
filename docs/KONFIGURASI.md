@@ -1,4 +1,4 @@
-# Konfigurasi PT PUP - rilis 0.10.1
+# Konfigurasi PT PUP - rilis 0.11.0
 
 Form master memakai 2-3 kolom; tabel mapping tetap selebar form.
 Profil massal dapat dibuat melalui [Bulk PPh21 Employee Tax Profile](BULK_PROFILE.md).
@@ -59,6 +59,7 @@ adalah sumbernya. Selaraskan checkbox bawaan untuk menghindari kebingungan pengg
 |---|---|---|
 | Gaji pokok, tunjangan, lembur | Taxable Cash | Penghasilan tunai objek pajak |
 | THR, bonus | Taxable Cash | Additional Salary pada bulan yang sama |
+| Gaji ke-13 dibayar terpisah | Taxable Cash | Additional Salary dengan Off-Cycle PPh21, lewat Payroll Entry off-cycle |
 | JKK/JKM/BPJS Kesehatan pemberi kerja | Taxable Noncash | Masuk bruto pajak, tidak dibayar tunai |
 | Natura kena pajak | Taxable Noncash | Hanya yang objek pajak setelah pengecualian |
 | JHT/JP pegawai yang memenuhi syarat | Annual Deduction | Pengurang tahunan; tetap potongan THP bulanan |
@@ -165,7 +166,12 @@ tinjau proses payroll final. Lihat [contoh cutoff dan upgrade](UPGRADE_0_5.md).
 Tambahkan THR/bonus melalui Additional Salary sebelum slip masa tersebut disubmit.
 Payroll Date Additional Salary harus masuk Start/End Date slip agar dipungut HRMS. Bila ada
 pembayaran THR lebih dulu, proses pembayaran/advance mengikuti akuntansi perusahaan, tetapi
-kertas kerja pajak bulan tetap satu slip gabungan. App ini belum mengelola pajak dua slip/off-cycle.
+kertas kerja pajak bulan tetap satu slip gabungan.
+
+Mulai 0.11.0, pembayaran yang harus memiliki slip terpisah pada bulan yang sama (misalnya
+Gaji ke-13) memakai **payroll off-cycle**: centang **Off-Cycle PPh21** pada Additional Salary
+dan pada Payroll Entry khusus. PPh21 slip off-cycle dan slip reguler dihitung atas total
+bruto masa sesuai urutan submit. Lihat [payroll off-cycle 0.11.0](UPGRADE_0_11.md).
 
 Hapus komponen income tax lama dari struktur pegawai yang memakai PPh21. Jangan menggunakan
 Variable Based On Taxable Salary untuk komponen pajak PPh21. Pegawai tanpa PPh21 Enabled

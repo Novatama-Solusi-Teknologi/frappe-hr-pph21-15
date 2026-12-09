@@ -39,7 +39,7 @@ class SettingsTest(unittest.TestCase):
         custom = types.ModuleType('frappe.custom.doctype.custom_field.custom_field')
         custom.create_custom_fields = lambda *a, **kw: None
         document = types.ModuleType('frappe.model.document'); document.Document = Component
-        utils = types.ModuleType('frappe.utils'); utils.getdate = lambda v: v
+        utils = types.ModuleType('frappe.utils'); utils.getdate = lambda v: v; utils.cint = lambda v: int(v or 0)
         self.patcher = patch.dict(sys.modules, {'frappe': self.frappe, 'frappe.utils': utils,
             'frappe.custom.doctype.custom_field.custom_field': custom, 'frappe.model.document': document})
         self.patcher.start(); self.addCleanup(self.patcher.stop)
@@ -175,6 +175,27 @@ class SettingsTest(unittest.TestCase):
             self.validation.validate_additional_salary(Doc(salary_component='Bonus',employee='EMP',company='PUP',is_recurring=1,
                 from_date=date(2026,8,1),to_date=date(2026,8,31)))
         self.assertEqual(len(checked),5)
+
+    def test_off_cycle_additional_salary_rules(self):
+        original_get=self.frappe.db.get_value
+        flags={'Employee':1,'Salary Component':0}
+        self.frappe.db.get_value=lambda dt, filters, field, **kw: flags[dt] if dt in flags else original_get(dt,filters,field,**kw)
+        original_exists=self.frappe.db.exists
+        self.frappe.db.exists=lambda dt, filters=None, *a, **k: True if dt=='Salary Slip' else original_exists(dt, filters, *a, **k)  # June regular slip submitted
+        validate=self.validation.validate_additional_salary
+        base=dict(salary_component='Gaji 13',employee='EMP',company='PUP',payroll_date=date(2026,6,20),pph21_off_cycle=1)
+        validate(Doc(**base))  # paid by the off-cycle run, not locked by the regular slip
+        with self.assertRaisesRegex(ValueError,'recurring'):
+            validate(Doc(**dict(base,is_recurring=1,from_date=date(2026,6,1),to_date=date(2026,6,30))))
+        with self.assertRaisesRegex(ValueError,'Payroll Date'):
+            validate(Doc(**dict(base,payroll_date=None)))
+        flags['Salary Component']=1
+        with self.assertRaisesRegex(ValueError,'Depends on Payment Days'): validate(Doc(**base))
+        flags.update({'Salary Component':0,'Employee':0})
+        with self.assertRaisesRegex(ValueError,'PPh21 Enabled'): validate(Doc(**base))
+        flags['Employee']=1
+        with self.assertRaisesRegex(ValueError,'Off-Cycle PPh21'):
+            validate(Doc(**dict(base,pph21_off_cycle=0)))
 
     def noncash_settings(self, name='PPH21-SET-00001', treatment='Taxable Noncash'):
         s=self.settings(name)

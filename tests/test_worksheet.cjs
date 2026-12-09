@@ -168,3 +168,16 @@ test('missing mandatory fields do not leave the action busy and can be corrected
     frm.save=async(action,callback)=>{frm.doc.__unsaved=0;callback({});};
     await buttons['Hitung Ulang PPh21']();assert.equal(h.alerts.length,1);
 });
+test('off-cycle worksheet shows the combined month calculation and escapes slip names',()=>{
+    const {ui}=harness(), data=fixture('monthly');
+    data.off_cycle=true;data.same_period_slips=['Sal Slip/JUN','<b>x</b>'];data.same_period_base='10000000';
+    Object.assign(data.result,{base_gross:'10000000',allowance:'1747842',withholding:'1747842',rate:'0.09',
+        period_taxable_gross:'21978021',period_tax:'1978021',period_prior_tax:'230179'});
+    const html=ui.render(data);
+    assert.match(html,/Off-cycle/);assert.match(html,/Bruto gabungan masa/);
+    assert.match(html,/Rp 21\.978\.021/);assert.match(html,/Rp 230\.179/);assert.match(html,/Rp 1\.747\.842/);
+    assert.match(html,/9%/);assert.match(html,/Sal Slip\/JUN/);
+    assert.doesNotMatch(html,/<b>x/);
+    const plain=ui.render(fixture('monthly'));
+    assert.doesNotMatch(plain,/Off-cycle|Bruto gabungan masa/);
+});

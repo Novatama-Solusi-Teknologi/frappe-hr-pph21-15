@@ -19,6 +19,8 @@ def execute(filters=None):
         {"fieldname": "employee", "label": "Employee", "fieldtype": "Link", "options": "Employee", "width": 150},
         {"fieldname": "employee_name", "label": "Nama", "fieldtype": "Data", "width": 160},
         {"fieldname": "pph21_tax_month", "label": "Masa", "fieldtype": "Int", "width": 60},
+        {"fieldname": "pph21_off_cycle", "label": "Off-Cycle", "fieldtype": "Check", "width": 80},
+        {"fieldname": "pph21_tax_sequence", "label": "Urutan", "fieldtype": "Int", "width": 70},
         {"fieldname": "pph21_tax_final", "label": "Terakhir", "fieldtype": "Check", "width": 75},
         {"fieldname": "pph21_tax_category", "label": "TER", "fieldtype": "Data", "width": 60},
         {"fieldname": "pph21_tax_method", "label": "Metode", "fieldtype": "Data", "width": 100},
@@ -32,6 +34,6 @@ def execute(filters=None):
                         "fieldtype": "Currency", "options": "IDR", "width": 180})
     # get_list preserves Salary Slip user permissions, including Company restrictions.
     data = frappe.get_list("Salary Slip", filters=query, fields=[c["fieldname"] for c in columns],
-                           order_by="employee asc, pph21_tax_month asc", limit_page_length=0)
-    message = "Kertas kerja internal; bukan berkas impor Coretax/bukti potong resmi. Hanya slip submitted. Saldo awal tersedia pada profil dan snapshot slip."
+                           order_by="employee asc, pph21_tax_month asc, pph21_tax_sequence asc", limit_page_length=0)
+    message = "Kertas kerja internal; bukan berkas impor Coretax/bukti potong resmi. Hanya slip submitted. Satu masa dapat memuat slip reguler dan off-cycle; jumlahkan per masa untuk pelaporan. Saldo awal tersedia pada profil dan snapshot slip."
     return columns, data, message

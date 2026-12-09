@@ -2,11 +2,15 @@
 
 The native journal lifecycle, dimensions, references, submit/cancel and bank entry
 remain in HRMS. Old snapshots with actual counterpart rows use the native path.
+
+A Payroll Entry marked PPh21 Off-Cycle (e.g. Gaji ke-13) pays only Additional
+Salary marked off-cycle, in its own slips, journal and bank entry, next to the
+regular payroll of the same period.
 """
 import json
 
 import frappe
-from frappe.utils import flt
+from frappe.utils import cint, flt
 from hrms.payroll.doctype.payroll_entry.payroll_entry import PayrollEntry
 
 from frappe_hr_pph21.setup import validate_noncash_account
@@ -48,7 +52,97 @@ def direct_ledger(slip):
         frappe.throw(f"Salary Slip {slip.name}: snapshot jurnal noncash tidak cocok dengan baris slip. Periksa dan koreksi slip melalui alur cancel/amend; jurnal tidak dibuat.")
 
 
+def off_cycle_employees(employees, start_date, end_date):
+    """PPh21 employees with submitted off-cycle Additional Salary not yet in a slip."""
+    if not employees:
+        return set()
+    rows = frappe.get_all("Additional Salary", filters={
+        "employee": ["in", list(employees)], "docstatus": 1, "disabled": 0, "is_recurring": 0,
+        "pph21_off_cycle": 1, "payroll_date": ["between", [start_date, end_date]],
+    }, fields=["name", "employee"])
+    taken = set(frappe.get_all("Salary Detail", filters={
+        "parenttype": "Salary Slip", "additional_salary": ["in", [r.name for r in rows] or [""]],
+        "docstatus": ["<", 2],
+    }, pluck="additional_salary")) if rows else set()
+    candidates = {r.employee for r in rows if r.name not in taken}
+    if not candidates:
+        return set()
+    return set(frappe.get_all("Employee", filters={"name": ["in", list(candidates)], "pph21_enabled": 1},
+                              pluck="name"))
+
+
+def payroll_candidates(filters, off_cycle):
+    """HRMS v15 employee selection, except that regular and off-cycle slips of the
+    same period do not exclude each other."""
+    from hrms.payroll.doctype.payroll_entry.payroll_entry import get_filtered_employees, get_salary_structure
+
+    structures = get_salary_structure(
+        filters.company, filters.currency, filters.salary_slip_based_on_timesheet, filters.payroll_frequency)
+    if not structures:
+        return []
+    found = get_filtered_employees(structures, filters, as_dict=True, ignore_match_conditions=True)
+    employees = {row.employee: row for row in found}
+    if not employees:
+        return []
+    if off_cycle:
+        eligible = off_cycle_employees(list(employees), filters.start_date, filters.end_date)
+        return [row for name, row in employees.items() if name in eligible]
+    payrolled = set(frappe.get_all("Salary Slip", filters={
+        "employee": ["in", list(employees)], "docstatus": 1, "pph21_off_cycle": 0,
+        "start_date": filters.start_date, "end_date": filters.end_date,
+    }, pluck="employee"))
+    return [row for name, row in employees.items() if name not in payrolled]
+
+
 class PPh21PayrollEntry(PayrollEntry):
+    def _pph21_off_cycle(self):
+        return bool(cint(self.get("pph21_off_cycle")))
+
+    @frappe.whitelist()
+    def fill_employee_details(self):
+        off_cycle = self._pph21_off_cycle()
+        if off_cycle and self.salary_slip_based_on_timesheet:
+            frappe.throw("Payroll off-cycle PPh21 tidak mendukung Salary Slip Based on Timesheet.")
+        employees = payroll_candidates(self.make_filters(), off_cycle)
+        self.set("employees", [])
+        if not employees:
+            reason = ("Tidak ada pegawai PPh21 Enabled dengan Additional Salary off-cycle yang belum dibayar"
+                      if off_cycle else "Tidak ada pegawai yang belum memiliki slip reguler submitted")
+            frappe.throw(f"{reason} untuk Company {self.company}, periode {self.start_date} s.d. {self.end_date}, "
+                         "dan filter yang dipilih.", title="No employees found")
+        self.set("employees", employees)
+        self.number_of_employees = len(self.employees)
+        self.update_employees_with_withheld_salaries()
+        return self.get_employees_with_unmarked_attendance()
+
+    def get_employees_with_unmarked_attendance(self):
+        if self._pph21_off_cycle():
+            return None  # Off-cycle pays Additional Salary only; attendance is irrelevant.
+        return super().get_employees_with_unmarked_attendance()
+
+    def validate_existing_salary_slips(self):
+        if not self.employees:
+            return
+        employees = [row.employee for row in self.employees]
+        if self._pph21_off_cycle():
+            if self.salary_slip_based_on_timesheet:
+                frappe.throw("Payroll off-cycle PPh21 tidak mendukung Salary Slip Based on Timesheet.")
+            eligible = off_cycle_employees(employees, self.start_date, self.end_date)
+            missing = [name for name in employees if name not in eligible]
+            if missing:
+                frappe.throw("Tidak ada Additional Salary off-cycle yang belum dibayar, atau pegawai belum "
+                             f"PPh21 Enabled: {', '.join(missing)}. Hapus dari tabel Employees atau buat "
+                             "Additional Salary off-cycle pada periode ini.")
+            return
+        existing = frappe.get_all("Salary Slip", filters={
+            "employee": ["in", employees], "start_date": self.start_date, "end_date": self.end_date,
+            "docstatus": ["!=", 2], "pph21_off_cycle": 0,
+        }, fields=["employee", "name"])
+        if existing:
+            frappe.throw("Salary Slip already exists for {0} for the given dates. Reference: {1}".format(
+                ", ".join(row.employee for row in existing), ", ".join(row.name for row in existing)),
+                title="Duplicate Entry")
+
     def make_accrual_jv_entry(self, submitted_salary_slips):
         self.check_permission("write")
         slips, routes = [], []

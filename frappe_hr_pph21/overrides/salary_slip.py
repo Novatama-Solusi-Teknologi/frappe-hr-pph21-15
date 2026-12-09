@@ -1,8 +1,11 @@
 """v15 integration. Let HRMS finish prorating amounts before PPh 21.
 
 Submitted Salary Slips and immutable snapshots are the tax ledger. There is
-one canonical slip per employee/company/payment month. An Employee Tax
-Profile and Employee row locks serialize submit/cancel; a unique key guards races.
+one canonical regular slip per employee/company/payment month, plus any number
+of off-cycle slips (Payroll Entry with PPh21 Off-Cycle, e.g. Gaji ke-13). Slips
+of one tax month are taxed on the month's combined gross, in submit order
+(pph21_tax_sequence). An Employee Tax Profile and Employee row locks serialize
+submit/cancel; a unique key guards races between regular slips.
 """
 
 from datetime import date
@@ -12,19 +15,109 @@ import re
 
 import frappe
 from frappe.utils import cint, flt, getdate
-from hrms.payroll.doctype.salary_slip.salary_slip import SalarySlip
+from hrms.payroll.doctype.additional_salary.additional_salary import get_additional_salaries
+from hrms.payroll.doctype.salary_slip.salary_slip import SalarySlip, get_salary_component_data
 
 from frappe_hr_pph21 import __version__
 from frappe_hr_pph21.settings import selected_settings
 from frappe_hr_pph21.setup import ALLOWANCE, COMPONENTS, REFUND, WITHHOLDING, validate_component, component_role, is_tax_component, settings_components, noncash_accounts, component_account
-from frappe_hr_pph21.tax.engine import dec, final_period, monthly
+from frappe_hr_pph21.tax.engine import dec, final_period, monthly_period
 from frappe_hr_pph21.tax.rules import RULE_VERSION, check_tax_date, rules_hash
 
 
+def off_cycle_additional_salaries(names):
+    """Additional Salary names marked to be paid only by an off-cycle Payroll Entry."""
+    if not names:
+        return set()
+    return set(frappe.get_all("Additional Salary", filters={"name": ["in", list(names)], "pph21_off_cycle": 1},
+                              pluck="name"))
+
+
+def additional_salaries_in_other_slips(names, slip_name=None):
+    """Additional Salary already carried by another non-cancelled Salary Slip."""
+    if not names:
+        return set()
+    return set(frappe.get_all("Salary Detail", filters={
+        "parenttype": "Salary Slip", "additional_salary": ["in", list(names)],
+        "parent": ["!=", slip_name or ""], "docstatus": ["<", 2],
+    }, pluck="additional_salary"))
+
+
 class PPh21SalarySlip(SalarySlip):
+    def _pph21_is_off_cycle(self):
+        """Off-cycle is a property of the Payroll Entry, never typed on the slip."""
+        flag = 0
+        if self.get("payroll_entry"):
+            flag = cint(frappe.db.get_value("Payroll Entry", self.payroll_entry, "pph21_off_cycle"))
+        self.pph21_off_cycle = flag
+        return bool(flag)
+
+    def validate(self):
+        self._pph21_is_off_cycle()
+        parent = getattr(super(), "validate", None)
+        if parent:
+            return parent()
+
+    def check_existing(self):
+        # Native check counts every slip with the same dates. A regular slip and
+        # an off-cycle slip of the same period are allowed to coexist.
+        if self.salary_slip_based_on_timesheet:
+            return super().check_existing()
+        filters = {"start_date": self.start_date, "end_date": self.end_date, "docstatus": ["!=", 2],
+                   "employee": self.employee, "name": ["!=", self.name or ""],
+                   "pph21_off_cycle": 1 if self._pph21_is_off_cycle() else 0}
+        if self.get("payroll_entry"):
+            filters["payroll_entry"] = self.payroll_entry
+        if frappe.db.exists("Salary Slip", filters):
+            frappe.throw(f"Salary Slip of employee {self.employee} already created for this period")
+
+    def calculate_component_amounts(self, component_type):
+        if not cint(self.get("pph21_off_cycle")):
+            return super().calculate_component_amounts(component_type)
+        if not getattr(self, "_salary_structure_doc", None):
+            self.set_salary_structure_doc()
+        # Off-cycle: only off-cycle Additional Salary. No structure rows, benefits,
+        # loans or native tax; PPh 21 is added afterwards by this app.
+        self.set(component_type, [row for row in self.get(component_type) if row.get("additional_salary")])
+        self.add_additional_salary_components(component_type)
+        for row in self.get(component_type):
+            if cint(row.get("depends_on_payment_days")):
+                frappe.throw(f"{row.salary_component}: komponen payroll off-cycle tidak boleh Depends on Payment Days.")
+
+    def add_additional_salary_components(self, component_type):
+        rows = get_additional_salaries(self.employee, self.start_date, self.end_date, component_type)
+        flagged = off_cycle_additional_salaries([row.name for row in rows])
+        if not cint(self.get("pph21_off_cycle")) and not flagged:
+            return super().add_additional_salary_components(component_type)  # Native path unchanged.
+        if cint(self.get("pph21_off_cycle")):
+            rows = [row for row in rows if row.name in flagged]
+            # Several off-cycle runs may share a period; never pay one twice.
+            taken = additional_salaries_in_other_slips([row.name for row in rows], self.name)
+            rows = [row for row in rows if row.name not in taken]
+            keep = {row.name for row in rows}
+            self.set(component_type, [row for row in self.get(component_type)
+                                      if not row.get("additional_salary") or row.additional_salary in keep])
+        else:
+            # Regular slip: off-cycle Additional Salary belongs to the off-cycle run.
+            rows = [row for row in rows if row.name not in flagged]
+            self.set(component_type, [row for row in self.get(component_type)
+                                      if row.get("additional_salary") not in flagged])
+        # Same loop as HRMS v15 SalarySlip.add_additional_salary_components.
+        for additional_salary in rows:
+            component_data = get_salary_component_data(additional_salary.component)
+            remove_if_zero_valued = frappe.get_cached_value(
+                "Salary Component", additional_salary.component, "remove_if_zero_valued")
+            if flt(additional_salary.amount) == 0 and remove_if_zero_valued:
+                continue
+            self.update_component_row(component_data, additional_salary.amount, component_type,
+                                      additional_salary, is_recurring=additional_salary.is_recurring)
+
     def calculate_net_pay(self, skip_tax_breakup_computation=False):
+        off_cycle = self._pph21_is_off_cycle()
         active = self.employee and frappe.db.get_value("Employee", self.employee, "pph21_enabled")
         if not active:
+            if off_cycle:
+                frappe.throw("Payroll off-cycle hanya untuk pegawai dengan PPh21 Enabled.")
             if self.get("pph21_tax_profile"):
                 frappe.throw("Slip ini memakai Frappe HR PPh21; aktifkan kembali PPh21 Enabled pada pegawai.")
             if self.employee and self.company and self.posting_date and frappe.db.exists("Salary Slip", {
@@ -62,6 +155,10 @@ class PPh21SalarySlip(SalarySlip):
                     and row.salary_component not in self._pph21_offset_names | previous_offsets | self._pph21_tax_names | previous_tax])
             self._pph21_check_structure()
             super().calculate_net_pay(skip_tax_breakup_computation=True)
+            if off_cycle and not any(row.get("additional_salary") for table in ("earnings", "deductions")
+                                     for row in self.get(table)):
+                frappe.throw(f"Tidak ada Additional Salary off-cycle yang belum dibayar untuk {self.employee} "
+                             f"pada periode {self.start_date} s.d. {self.end_date}.")
             self._pph21_apply(settings, profile, start, end, employee)
         finally:
             self._pph21_calculating = False
@@ -208,7 +305,8 @@ class PPh21SalarySlip(SalarySlip):
         year_start, year_end = date(paid.year, 1, 1), date(paid.year, 12, 31)
         fields = ["name", "start_date", "end_date", "posting_date", "pph21_tax_year", "pph21_tax_month",
                   "pph21_tax_profile", "pph21_tax_gross", "pph21_tax_allowance", "pph21_tax_deductions",
-                  "pph21_tax_withholding", "pph21_tax_refund", "pph21_tax_final", "pph21_tax_snapshot"]
+                  "pph21_tax_withholding", "pph21_tax_refund", "pph21_tax_final", "pph21_tax_snapshot",
+                  "pph21_tax_base", "pph21_tax_method", "pph21_tax_sequence", "pph21_off_cycle"]
         # Identical selection during preview and locked submit. Parameterized SQL
         # expresses the grouped overlap condition without broadening company scope.
         rows = frappe.db.sql(
@@ -221,7 +319,10 @@ class PPh21SalarySlip(SalarySlip):
              self.end_date, self.start_date), as_dict=True,
         )
         cutoff = cint(profile.opening_through_month)
-        seen, prior_names = set(), []
+        off_cycle = cint(self.get("pph21_off_cycle"))
+        seen, regular_months, prior_names = set(), set(), []
+        # Earlier submitted slips of this same tax month (regular + off-cycle).
+        same = dict(base=dec(0), allowance=dec(0), tax=dec(0), slips=[], sequence=0)
         gross, deductions, tax = dec(profile.opening_gross), dec(profile.opening_deductions), dec(profile.opening_tax)
         join = getdate(employee.date_of_joining)
         first_payment_month = max(year_start, join).month
@@ -232,7 +333,9 @@ class PPh21SalarySlip(SalarySlip):
             tracked = bool(row.pph21_tax_profile)
             year = cint(row.pph21_tax_year) if tracked else getdate(row.posting_date).year
             month = cint(row.pph21_tax_month) if tracked else getdate(row.posting_date).month
-            if getdate(row.start_date) <= getdate(self.end_date) and getdate(row.end_date) >= getdate(self.start_date):
+            # Two regular slips never overlap; an off-cycle slip may share the work period.
+            either_off_cycle = bool(off_cycle or cint(row.get("pph21_off_cycle")))
+            if not either_off_cycle and getdate(row.start_date) <= getdate(self.end_date) and getdate(row.end_date) >= getdate(self.start_date):
                 frappe.throw(f"Periode kerja tumpang tindih dengan slip submitted {row.name}. Batalkan/amend slip asal terlebih dahulu.")
             if year != paid.year:
                 continue
@@ -240,12 +343,24 @@ class PPh21SalarySlip(SalarySlip):
                 if row.pph21_tax_profile:
                     frappe.throw("Saldo awal tumpang tindih dengan slip PPh21 submitted.")
                 continue
-            if month >= paid.month:
+            if month > paid.month or (month == paid.month and not either_off_cycle):
                 frappe.throw(f"Slip {row.name} sudah submitted pada masa yang sama/lebih baru. Batalkan berurutan dari masa terbaru.")
-            if row.pph21_tax_profile != profile.name or month in seen:
+            if row.pph21_tax_profile != profile.name:
                 frappe.throw(f"Riwayat masa {month} tidak valid/duplikat. Lengkapi saldo awal atau koreksi slip {row.name}.")
-            if row.pph21_tax_final:
+            if not cint(row.get("pph21_off_cycle")):
+                if month in regular_months:
+                    frappe.throw(f"Riwayat masa {month} tidak valid/duplikat. Lengkapi saldo awal atau koreksi slip {row.name}.")
+                regular_months.add(month)
+            if row.pph21_tax_final and month != paid.month:
                 frappe.throw("Sudah ada masa pajak terakhir. Rehire dalam tahun yang sama belum didukung.")
+            if month == paid.month:
+                if row.get("pph21_tax_method") and row.pph21_tax_method != profile.method:
+                    frappe.throw(f"Metode pajak slip {row.name} berbeda dengan profil; satu masa harus memakai metode yang sama.")
+                same["base"] += dec(row.get("pph21_tax_base"))
+                same["allowance"] += dec(row.pph21_tax_allowance)
+                same["tax"] += dec(row.pph21_tax_withholding) - dec(row.pph21_tax_refund)
+                same["slips"].append(row.name)
+                same["sequence"] = max(same["sequence"], cint(row.get("pph21_tax_sequence")) or 1)
             if not row.pph21_tax_snapshot:
                 frappe.throw(f"Kertas kerja slip {row.name} tidak tersedia.")
             old_snapshot = json.loads(row.pph21_tax_snapshot)
@@ -257,8 +372,10 @@ class PPh21SalarySlip(SalarySlip):
             first_payment_month = min(first_payment_month, month)
             if old_snapshot.get("first_payment_month"):
                 first_payment_month = max(first_payment_month, cint(old_snapshot["first_payment_month"]))
-            seen.add(month)
+            if month != paid.month:
+                seen.add(month)
             prior_names.append(row.name)
+            # Cumulative totals include earlier slips of this month (annual reconciliation).
             gross += dec(row.pph21_tax_gross)
             deductions += dec(row.pph21_tax_deductions)
             tax += dec(row.pph21_tax_withholding) - dec(row.pph21_tax_refund)
@@ -266,7 +383,7 @@ class PPh21SalarySlip(SalarySlip):
         if seen != expected:
             missing = sorted(expected - seen)
             frappe.throw(f"Riwayat payroll belum lengkap untuk bulan {missing}. Isi saldo awal migrasi atau submit slip yang belum ada.")
-        return gross, deductions, tax, prior_names, first_payment_month
+        return gross, deductions, tax, prior_names, first_payment_month, same
 
     def _pph21_apply(self, settings, profile, start, end, employee):
         mapping = {row.salary_component: row.treatment for row in settings.component_mapping}
@@ -305,7 +422,8 @@ class PPh21SalarySlip(SalarySlip):
                                     do_not_include_in_accounts=cint(row.get("do_not_include_in_accounts")),
                                     noncash_flags_source="Payroll journal" if row.salary_component in self._pph21_noncash_names else None))
         paid = getdate(self.posting_date)
-        prior_gross, prior_deductions, prior_tax, prior_names, first_payment_month = self._pph21_history(profile, paid, employee)
+        prior_gross, prior_deductions, prior_tax, prior_names, first_payment_month, same = self._pph21_history(profile, paid, employee)
+        off_cycle = cint(self.get("pph21_off_cycle"))
         leave = getdate(employee.relieving_date) if employee.relieving_date else None
         is_final = paid.month == 12 or bool(leave and (leave.year, leave.month) == (paid.year, paid.month))
         first = max(date(paid.year, 1, 1), getdate(employee.date_of_joining))
@@ -315,7 +433,9 @@ class PPh21SalarySlip(SalarySlip):
                 result = final_period(base, prior_gross, prior_deductions + current_deductions,
                                       prior_tax, profile.ptkp_status, months, profile.method, settings.rounding)
             else:
-                result = monthly(base, profile.ptkp_status, profile.method, settings.rounding)
+                # Earlier regular/off-cycle slips of this month: TER on the month's total.
+                result = monthly_period(base, profile.ptkp_status, profile.method, settings.rounding,
+                                        same["base"], same["allowance"], same["tax"])
         except ValueError as exc:
             frappe.throw(str(exc))
         generated = settings_components(settings)
@@ -353,7 +473,7 @@ class PPh21SalarySlip(SalarySlip):
                       category=profile.ter_category, method=profile.method, rule=RULE_VERSION,
                       base=result.base_gross, gross=result.taxable_gross, deductions=current_deductions,
                       allowance=result.allowance, withholding=result.withholding, refund=result.refund,
-                      rate=result.rate * 100, annual=result.annual_tax)
+                      rate=result.rate * 100, annual=result.annual_tax, sequence=same["sequence"] + 1)
         for key, value in values.items():
             self.set("pph21_tax_" + key, float(value) if hasattr(value, "as_tuple") else value)
         snapshot = dict(app_version=__version__, rule_version=RULE_VERSION, rule_hash=rules_hash(),
@@ -369,6 +489,10 @@ class PPh21SalarySlip(SalarySlip):
                         opening={field: profile.get(field) for field in (
                             "opening_through_month", "opening_gross", "opening_allowance",
                             "opening_deductions", "opening_tax", "opening_reference")},
+                        off_cycle=bool(off_cycle), payroll_entry=self.get("payroll_entry"),
+                        tax_sequence=same["sequence"] + 1, same_period_slips=same["slips"],
+                        same_period_base=str(same["base"]), same_period_allowance=str(same["allowance"]),
+                        same_period_tax=str(same["tax"]),
                         prior_slips=prior_names, prior_gross=str(prior_gross), prior_tax=str(prior_tax),
                         prior_deductions=str(prior_deductions), components=details,
                         accounts={"allowance": tax_accounts[ALLOWANCE], "tax": tax_accounts[WITHHOLDING],
@@ -388,6 +512,9 @@ class PPh21SalarySlip(SalarySlip):
             self.compute_month_to_date()
             self.compute_component_wise_year_to_date()
             key = f"{self.company}|{self.employee}|{self.pph21_tax_year}|{self.pph21_tax_month}"
+            if cint(self.get("pph21_off_cycle")):
+                # One regular slip per month; off-cycle slips are additional payments.
+                key += f"|off-cycle|{self.name}"
             self.pph21_tax_key = sha256(key.encode()).hexdigest()
 
     def before_cancel(self):
@@ -399,11 +526,14 @@ class PPh21SalarySlip(SalarySlip):
         self._pph21_lock_profile()
         newer = frappe.db.sql(
             "SELECT name FROM `tabSalary Slip` WHERE employee=%s AND company=%s "
-            "AND docstatus=1 AND name!=%s AND pph21_tax_year=%s AND pph21_tax_month>%s FOR UPDATE",
-            (self.employee, self.company, self.name, self.pph21_tax_year, self.pph21_tax_month),
+            "AND docstatus=1 AND name!=%s AND pph21_tax_year=%s AND (pph21_tax_month>%s "
+            "OR (pph21_tax_month=%s AND IFNULL(pph21_tax_sequence, 1)>%s)) FOR UPDATE",
+            (self.employee, self.company, self.name, self.pph21_tax_year, self.pph21_tax_month,
+             self.pph21_tax_month, cint(self.get("pph21_tax_sequence")) or 1),
         )
         if newer:
-            frappe.throw("Batalkan slip PPh21 dari masa terbaru dahulu; slip berikutnya bergantung pada riwayat ini.")
+            frappe.throw("Batalkan slip PPh21 dari masa terbaru dahulu, termasuk slip off-cycle/reguler yang disubmit "
+                         "setelah slip ini pada masa yang sama; slip berikutnya bergantung pada riwayat ini.")
         self.pph21_tax_key = None  # Release unique active-month key atomically with cancellation.
 
     def _pph21_lock_profile(self):

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0 — 2026-12-09
+
+- Payroll off-cycle: Payroll Entry dan Additional Salary memiliki field **Off-Cycle PPh21** untuk
+  Gaji ke-13/bonus yang dibayar dengan slip, jurnal, dan Bank Entry terpisah dari gaji reguler.
+- Slip off-cycle hanya berisi Additional Salary off-cycle yang belum dibayar; slip reguler tidak
+  mengambilnya. Satu Additional Salary hanya dibayar sekali.
+- PPh21 per masa atas total bruto seluruh slip bulan pembayaran (TER dan gross-up), dalam urutan
+  apa pun; masa terakhir/Desember tetap rekonsiliasi tahunan yang mencakup semua slip.
+- Field Salary Slip **Payroll Off-Cycle** dan **Urutan Slip dalam Masa**; pembatalan dalam satu masa
+  harus dari urutan terakhir. Tetap satu slip reguler per masa.
+- Get Employees/submit Payroll Entry reguler tidak lagi terhalang slip off-cycle periode yang sama.
+- Kertas kerja dan PPh21 Register menampilkan slip off-cycle dan perhitungan masa gabungan.
+- Tidak ada patch data; slip lama dianggap reguler dengan urutan 1.
+
 ## 0.4.3 — 2026-09-24
 
 - Lookup Employee pada profil individual/bulk mengikuti izin baca dokumen Employee, bukan whitelist nama role HR Manager/System Manager.
