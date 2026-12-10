@@ -6,6 +6,10 @@ remain in HRMS. Old snapshots with actual counterpart rows use the native path.
 A Payroll Entry marked PPh21 Off-Cycle (e.g. Gaji ke-13) pays only Additional
 Salary marked off-cycle, in its own slips, journal and bank entry, next to the
 regular payroll of the same period.
+
+Koreksi Payroll Entry (frappe_hr_pph21.payroll_correction) sets flags.pph21_correction:
+cancel keeps submitted slips as Cancelled (audit/Amended From) and the amended entry
+skips native slip creation, which would commit mid-transaction.
 """
 import json
 
@@ -114,6 +118,26 @@ class PPh21PayrollEntry(PayrollEntry):
         self.number_of_employees = len(self.employees)
         self.update_employees_with_withheld_salaries()
         return self.get_employees_with_unmarked_attendance()
+
+    def _pph21_correction(self):
+        return bool((getattr(self, "flags", None) or {}).get("pph21_correction"))
+
+    @frappe.whitelist(methods=["POST"])
+    def create_salary_slips(self):
+        if self._pph21_correction():
+            return None  # Slip koreksi disalin oleh payroll_correction dalam transaksi yang sama.
+        return super().create_salary_slips()
+
+    def delete_linked_salary_slips(self):
+        if not self._pph21_correction():
+            return super().delete_linked_salary_slips()
+        # Koreksi: slip submitted hanya di-cancel agar tetap menjadi jejak audit dan
+        # Amended From slip baru. Draft dihapus seperti HRMS.
+        for row in self.get_linked_salary_slips():
+            if row.docstatus == 1:
+                frappe.get_doc("Salary Slip", row.name).cancel()
+            elif row.docstatus == 0:
+                frappe.delete_doc("Salary Slip", row.name)
 
     def get_employees_with_unmarked_attendance(self):
         if self._pph21_off_cycle():

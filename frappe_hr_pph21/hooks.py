@@ -17,7 +17,11 @@ override_doctype_class = {
     "Salary Slip": "frappe_hr_pph21.overrides.salary_slip.PPh21SalarySlip",
 }
 
-doctype_js = {"Salary Slip": "public/js/salary_slip.js", "Salary Component": "public/js/salary_component.js"}
+doctype_js = {
+    "Salary Slip": "public/js/salary_slip.js",
+    "Salary Component": "public/js/salary_component.js",
+    "Payroll Entry": "public/js/payroll_entry.js",
+}
 
 has_permission = {
     "Bulk PPh21 Employee Tax Profile": "frappe_hr_pph21.queries.bulk_profile_permission",

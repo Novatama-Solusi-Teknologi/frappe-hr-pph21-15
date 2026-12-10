@@ -267,3 +267,18 @@ penanggung jawab payroll. Cocokkan juga format/pembulatan dengan pelaporan pajak
 - Desember: slip reguler lalu off-cycle (dan sebaliknya); PPh setahun pada slip terakhir
   mencakup keduanya, total potong/refund sesuai rekonsiliasi satu slip gabungan.
 - PPh21 Register: kedua slip tampil per masa dengan kolom Off-Cycle dan Urutan.
+
+## Tambahan UAT 0.12.0: Koreksi Payroll Entry
+
+- Payroll Entry submitted menampilkan tombol **Koreksi Payroll Entry** bagi pengguna dengan
+  izin Cancel dan Create; draft/cancelled tidak.
+- Koreksi Posting Date Desember → November: Payroll Entry lama, slip lama, jurnal accrual,
+  dan Bank Entry menjadi Cancelled; slip lama tidak terhapus. Payroll Entry `-1` submitted.
+- Slip baru: komponen manual sama persis, Additional Salary periode terambil, masa pajak dan
+  Kertas Kerja PPh21 mengikuti Posting Date baru; Amended From = slip lama.
+- Ringkasan Koreksi menampilkan masa lama → baru, Net Pay dan PPh21 lama/baru per pegawai.
+- Dengan opsi submit: slip submitted dan jurnal accrual terbentuk; tanpa opsi: slip draft.
+- Slip masa lebih baru menghalangi: dialog menampilkan slip penghalang dan tidak ada data
+  yang berubah. Error saat membuat slip (mis. profil tahun lain belum ada) juga membatalkan
+  seluruh proses.
+- Lebih dari 30 pegawai: proses background, notifikasi sukses/gagal diterima.

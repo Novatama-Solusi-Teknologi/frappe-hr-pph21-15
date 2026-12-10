@@ -145,3 +145,55 @@ test('noncash payable filters per row Company and resets when Company changes', 
   await handlers['Salary Component Account'].company({},'Salary Component Account','a');
   assert.equal(locals['Salary Component Account'].a.pph21_noncash_payable_account,null);
 });
+function payrollHarness(canCreate = true) {
+  const handlers = {}, module = {exports: {}}, listeners = {};
+  const escape_html = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const frappe = {
+    ui: {form: {on: (dt, obj) => handlers[dt] = obj}}, utils: {escape_html},
+    model: {can_create: () => canCreate}, realtime: {on: (event, fn) => listeners[event] = fn},
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../frappe_hr_pph21/public/js/payroll_entry.js'), 'utf8'),
+    {frappe, module, __: (x, args) => (args || []).reduce((s, a, i) => s.replace(`{${i}}`, a), x), Intl});
+  return {handlers: handlers['Payroll Entry'], api: module.exports, listeners};
+}
+function payrollForm(doc, perm = {cancel: 1}) {
+  const buttons = [], html = [];
+  return {buttons, html, frm: {doc, perm: [perm], is_new: () => false,
+    add_custom_button: label => buttons.push(label),
+    fields_dict: {pph21_correction_summary: {$wrapper: {html: value => html.push(value)}}}}};
+}
+test('Koreksi Payroll Entry button only on submitted entries with cancel and create rights', () => {
+  const h = payrollHarness();
+  for (const [doc, perm, expected] of [[{docstatus: 1}, {cancel: 1}, 1], [{docstatus: 0}, {cancel: 1}, 0],
+                                         [{docstatus: 2}, {cancel: 1}, 0], [{docstatus: 1}, {}, 0]]) {
+    const f = payrollForm(doc, perm); h.handlers.refresh(f.frm);
+    assert.equal(f.buttons.length, expected);
+  }
+  const noCreate = payrollHarness(false), f = payrollForm({docstatus: 1}); noCreate.handlers.refresh(f.frm);
+  assert.equal(f.buttons.length, 0);
+  h.handlers.onload(); assert.equal(typeof h.listeners.pph21_payroll_correction, 'function');
+});
+test('correction summary escapes values and highlights changed tax', () => {
+  const h = payrollHarness();
+  const log = {old_payroll_entry: 'PE-1', user: 'hr', corrected_at: 'now', submit_slips: false,
+    changed_fields: {posting_date: ['2026-12-25', '2026-11-25']},
+    slips: [{employee: 'EMP-1', employee_name: '<b>Ani</b>', old: {name: 'SS-1', tax_month: 12, tax_year: 2026, net_pay: 100, tax_withholding: 5},
+             new: {name: 'SS-1-1', tax_month: 11, tax_year: 2026, net_pay: 100, tax_withholding: 7},
+             component_changes: [{component: 'Bonus', old: 10, new: 0}]}]};
+  const f = payrollForm({docstatus: 1, pph21_correction_log: JSON.stringify(log)}); h.handlers.refresh(f.frm);
+  const out = f.html[0];
+  assert.match(out, /&lt;b&gt;Ani/); assert.doesNotMatch(out, /<b>Ani/);
+  assert.match(out, /12\/2026 → 11\/2026/);
+  assert.match(out, /class="num diff">7</);
+  assert.match(out, /Bonus: 10 → 0/);
+  const empty = payrollForm({docstatus: 1, pph21_correction_log: '{bad'}); h.handlers.refresh(empty.frm);
+  assert.equal(empty.html[0], '');
+});
+test('correction context warns about journals and blocking newer slips', () => {
+  const {api} = payrollHarness();
+  const html = api.contextHtml({slips: 2, submitted_slips: 2, draft_slips: 0, employees: 2, background: false,
+    journals: [{name: 'ACC-JV-1', voucher_type: 'Bank Entry', total_debit: 10}],
+    blocked: [{employee: 'EMP-1', slip: 'SS-1', newer: ['SS-DES']}]});
+  assert.match(html, /ACC-JV-1 — Bank Entry/);
+  assert.match(html, /SS-DES/);
+});

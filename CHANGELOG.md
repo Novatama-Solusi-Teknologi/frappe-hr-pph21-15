@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.0 — 2026-12-10
+
+- Tombol **Koreksi Payroll Entry** pada Payroll Entry submitted: cancel dan amend dalam satu
+  transaksi; hanya field Payroll Entry (Posting Date, periode, akun, dimensi) yang dapat diubah.
+- Salary Slip baru disalin dari slip lama, termasuk komponen yang diinput manual; struktur,
+  Additional Salary, hari bayar, dan PPh21 dihitung ulang sesuai tanggal baru.
+- Slip submitted lama hanya di-cancel (tidak dihapus) dan menjadi Amended From slip baru.
+- Opsi submit slip baru dan jurnal accrual sekaligus; >30 slip berjalan di background
+  dengan notifikasi. Gagal di langkah mana pun = tidak ada data berubah.
+- Payroll Entry baru menyimpan alasan dan ringkasan per pegawai (masa, Net Pay, PPh21 lama/baru,
+  komponen yang berbeda). Dialog menampilkan jurnal yang ikut dibatalkan dan slip PPh21 penghalang.
+
 ## 0.11.0 — 2026-12-09
 
 - Payroll off-cycle: Payroll Entry dan Additional Salary memiliki field **Off-Cycle PPh21** untuk

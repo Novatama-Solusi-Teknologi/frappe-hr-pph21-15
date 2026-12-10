@@ -179,7 +179,17 @@ def sync_custom_fields():
         "Payroll Entry": [dict(fieldname="pph21_off_cycle", label="Off-Cycle PPh21 (Gaji ke-13/Bonus)",
             fieldtype="Check", default="0", insert_after="payroll_frequency",
             description="Slip terpisah dari gaji reguler periode yang sama. Hanya memproses Additional Salary "
-                        "yang dicentang Off-Cycle PPh21; PPh21 dihitung atas total bruto masa.")],
+                        "yang dicentang Off-Cycle PPh21; PPh21 dihitung atas total bruto masa."),
+            # Diisi oleh Koreksi Payroll Entry pada Payroll Entry hasil amend.
+            dict(fieldname="pph21_correction_section", label="Koreksi Payroll PPh21", fieldtype="Section Break",
+                 insert_after="deduct_tax_for_unsubmitted_tax_exemption_proof", collapsible=1,
+                 depends_on="eval:doc.pph21_correction_reason"),
+            dict(fieldname="pph21_correction_reason", label="Alasan Koreksi", fieldtype="Small Text", read_only=1,
+                 no_copy=1, print_hide=1, insert_after="pph21_correction_section"),
+            dict(fieldname="pph21_correction_summary", label="Ringkasan Koreksi", fieldtype="HTML",
+                 print_hide=1, insert_after="pph21_correction_reason"),
+            dict(fieldname="pph21_correction_log", label="Log Koreksi (JSON)", fieldtype="Code", options="JSON",
+                 read_only=1, hidden=1, no_copy=1, print_hide=1, insert_after="pph21_correction_summary")],
         "Additional Salary": [dict(fieldname="pph21_off_cycle", label="Off-Cycle PPh21",
             fieldtype="Check", default="0", insert_after="payroll_date", depends_on="eval:!doc.is_recurring",
             description="Dibayar melalui Payroll Entry Off-Cycle PPh21 (misalnya Gaji ke-13), bukan slip gaji reguler. "

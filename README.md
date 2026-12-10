@@ -1,6 +1,6 @@
 # PPh 21 — ERPNext / Frappe HR v15
 
-Custom app PPh 21 Indonesia untuk PT PUP. Rilis **0.11.0**, kandidat untuk uji staging.
+Custom app PPh 21 Indonesia untuk PT PUP. Rilis **0.12.0**, kandidat untuk uji staging.
 
 Nama tampilan: **PPh 21**. Menu default: **HR > PPh 21**. Nama repository: `frappe-hr-pph21`.
 Nama teknis app, metadata project, dan Python package: `frappe_hr_pph21`; gunakan nama dengan underscore
@@ -20,9 +20,20 @@ Memerlukan **Frappe v15 + ERPNext v15 + HRMS v15**, Python 3.10+, dan perusahaan
 - Snapshot kertas kerja pada setiap slip; register dapat diekspor melalui fitur report Frappe.
 - Hitung ulang idempotent, proteksi duplikasi masa, dan pembatalan dari bulan terbaru.
 - Payroll off-cycle (Gaji ke-13/bonus terpisah) dengan PPh21 atas total bruto satu masa.
+- Koreksi Payroll Entry submitted (mis. Posting Date salah) tanpa input ulang komponen manual slip.
 - Aktivasi per pegawai dan perusahaan; instalasi tidak mengaktifkan payroll otomatis.
 
-## Baru di 0.11.0: payroll off-cycle untuk Gaji ke-13
+## Baru di 0.12.0: Koreksi Payroll Entry
+
+Payroll Entry submitted yang salah (misalnya Posting Date sehingga masa pajak salah) dapat
+dikoreksi lewat tombol **Koreksi Payroll Entry**. Pilih nilai baru untuk field Payroll Entry
+(Posting Date, Start/End Date, akun, dimensi), isi alasan, lalu jalankan. App melakukan cancel
+dan amend dalam satu transaksi, dan **menyalin seluruh Salary Slip termasuk komponen yang
+diinput manual**; PPh21 dan komponen berformula dihitung ulang sesuai tanggal baru. Slip lama
+tetap tersimpan sebagai Cancelled. Ringkasan lama vs baru per pegawai tersedia di Payroll Entry
+baru. [Cara pakai, batasan, dan upgrade 0.12.0](docs/UPGRADE_0_12.md).
+
+## Riwayat 0.11.0: payroll off-cycle untuk Gaji ke-13
 
 Gaji ke-13 atau bonus kini dapat dibayar dengan **slip dan Payroll Entry terpisah** dari gaji
 reguler pada bulan yang sama. Centang **Off-Cycle PPh21** pada Additional Salary dan pada
@@ -150,7 +161,7 @@ identitas kosong tidak memblokir payroll Normal. [Panduan upgrade 0.3.0](docs/UP
 
 Form 2-3 kolom, kode komponen pada mapping, COA pada Salary Component, dan
 [Bulk PPh21 Employee Tax Profile](docs/BULK_PROFILE.md) dengan default PTKP dari Employee.
-Untuk site yang sudah terpasang, ikuti [panduan upgrade 0.11.0](docs/UPGRADE_0_11.md) dan [0.10.0](docs/UPGRADE_0_10.md).
+Untuk site yang sudah terpasang, ikuti [panduan upgrade 0.12.0](docs/UPGRADE_0_12.md), [0.11.0](docs/UPGRADE_0_11.md) dan [0.10.0](docs/UPGRADE_0_10.md).
 
 ## Memasang ke Frappe Cloud
 
