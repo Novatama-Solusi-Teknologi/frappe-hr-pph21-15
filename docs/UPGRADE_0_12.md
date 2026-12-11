@@ -56,10 +56,39 @@ di background (queue `long`) tetapi tetap satu transaksi. Pengguna menerima noti
 (lonceng) dan pesan saat selesai atau gagal. Koreksi yang sama tidak bisa dijalankan dua kali
 bersamaan.
 
+## Posting Date salah masuk bulan berikutnya dan saldo awal profil (0.12.1)
+
+Contoh: gaji November (periode 23-10-2026 s/d 22-11-2026) seharusnya Posting Date 27-11-2026,
+tetapi tersubmit dengan 03-12-2026 sehingga masa pajak menjadi Desember. Agar slip Desember
+bisa disubmit, profil pegawai diisi **Saldo awal sampai bulan = 11**. Saat dikoreksi ke
+November, app menolak: *Masa ini sudah dicakup saldo awal; tidak boleh dihitung dua kali.*
+
+Profil tidak bisa diedit selama slip Desember masih submitted, dan cancel biasa menghapus
+slip beserta komponen manual. Solusinya, centang **Sesuaikan Saldo Awal profil PPh21 ke bulan
+sebelum masa baru** pada dialog koreksi:
+
+1. Sebelum apa pun diubah, app memeriksa profil pegawai PPh21 untuk tahun Posting Date baru.
+   Profil yang saldo awalnya mencakup masa baru akan disesuaikan; profil yang juga dipakai slip
+   submitted lain di luar Payroll Entry ini membuat koreksi ditolak.
+2. Setelah slip lama di-cancel, "Saldo awal sampai bulan" profil tersebut diubah ke bulan
+   sebelum masa baru (11 → 10). Pegawai yang mulai bekerja setelah bulan itu dan tidak punya
+   nominal saldo awal diubah ke 0.
+3. Slip baru dibuat dengan masa November. Perubahan dicatat sebagai komentar pada profil dan
+   pada Log Koreksi Payroll Entry baru.
+
+**Nominal saldo awal tidak diubah.** Sebelum memakai opsi ini, pastikan Bruto, Tunjangan Pajak,
+Pengurang, dan PPh pada saldo awal hanya berisi Januari s.d. Oktober (penghasilan November
+dibayar oleh payroll yang dikoreksi). Jika nominal ternyata sudah termasuk November, jangan
+pakai opsi ini; nominal perlu dikoreksi terlebih dahulu.
+
+Tanpa opsi ini, dialog langsung menampilkan daftar profil yang bermasalah dan tidak ada data
+yang diubah. Pemeriksaan yang sama juga menolak Posting Date di tahun yang belum punya profil.
+
 ## Izin
 
 Pengguna memerlukan izin Payroll Entry: Cancel, Create, Submit; Salary Slip: Cancel, Create;
-dan Salary Slip: Submit bila opsi submit dicentang. Tombol hanya tampil bagi pengguna
+dan Salary Slip: Submit bila opsi submit dicentang, serta PPh21 Employee Tax Profile: Write
+bila opsi sesuaikan saldo awal dicentang. Tombol hanya tampil bagi pengguna
 dengan izin Cancel dan Create Payroll Entry.
 
 ## Hal yang perlu diperhatikan
@@ -79,7 +108,7 @@ dengan izin Cancel dan Create Payroll Entry.
 
 ## Langkah upgrade
 
-1. Deploy source **0.12.0** ke `apps/frappe_hr_pph21`.
+1. Deploy source **0.12.1** (atau 0.12.0) ke `apps/frappe_hr_pph21`.
 2. `bench --site <site> migrate` — menambahkan field Payroll Entry **Alasan Koreksi**,
    **Ringkasan Koreksi**, dan **Log Koreksi (JSON)** (tersembunyi).
 3. `bench build --app frappe_hr_pph21` lalu reload Desk.

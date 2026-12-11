@@ -62,6 +62,9 @@
         if (!log || !Array.isArray(log.slips)) return "";
         const fields = Object.entries(log.changed_fields || {})
             .map(([k, v]) => `<li>${escape(k)}: ${escape(v[0] || "—")} → <b>${escape(v[1] || "—")}</b></li>`).join("");
+        const adjusted = log.opening_adjustments || [];
+        const opening = adjusted.length ? `<li>${__("Saldo awal profil PPh21 disesuaikan")}: ${adjusted.length} ${__("profil")} (${
+            escape([...new Set(adjusted.map(a => `${a.old} → ${a.new}`))].join(", "))})</li>` : "";
         const rows = log.slips.map(row => {
             const o = row.old || {}, n = row.new || {};
             const period = v => v && v.tax_month ? `${v.tax_month}/${v.tax_year}` : "—";
@@ -77,7 +80,7 @@
         }).join("");
         return `${css}<div class="pph21-fix"><div class="pph21-fix-note">
             ${__("Koreksi dari")} <b>${escape(log.old_payroll_entry)}</b> ${__("oleh")} ${escape(log.user)} (${escape(log.corrected_at)}).
-            ${log.submit_slips ? __("Slip baru langsung disubmit.") : __("Slip baru dibuat sebagai draft.")}<ul>${fields}</ul></div>
+            ${log.submit_slips ? __("Slip baru langsung disubmit.") : __("Slip baru dibuat sebagai draft.")}<ul>${fields}${opening}</ul></div>
             <div class="pph21-fix-scroll"><table><thead><tr><th>${__("Pegawai")}</th><th>${__("Slip lama / baru")}</th>
             <th>${__("Masa Pajak")}</th><th class="num">${__("Net Pay lama")}</th><th class="num">${__("Net Pay baru")}</th>
             <th class="num">${__("PPh21 lama")}</th><th class="num">${__("PPh21 baru")}</th><th>${__("Komponen non-pajak berbeda")}</th></tr></thead>
@@ -95,7 +98,7 @@
             frappe.call({
                 method: METHOD + "correct_payroll_entry",
                 args: {payroll_entry: frm.doc.name, values: payload, reason: values.reason,
-                       submit_slips: values.submit_slips ? 1 : 0},
+                       submit_slips: values.submit_slips ? 1 : 0, adjust_opening: values.adjust_opening ? 1 : 0},
                 freeze: true, freeze_message: __("Mengoreksi Payroll Entry..."),
             }).then(r => {
                 const result = r && r.message;
@@ -130,7 +133,10 @@
                  description: __("Dicatat pada Payroll Entry lama dan baru untuk audit.")},
                 {fieldname: "submit_slips", fieldtype: "Check", default: 0,
                  label: __("Submit Salary Slip baru dan buat Jurnal Accrual"),
-                 description: __("Kosongkan untuk memeriksa slip draft (Kertas Kerja PPh21) lebih dulu, lalu gunakan tombol Submit Salary Slip standar.")});
+                 description: __("Kosongkan untuk memeriksa slip draft (Kertas Kerja PPh21) lebih dulu, lalu gunakan tombol Submit Salary Slip standar.")},
+                {fieldname: "adjust_opening", fieldtype: "Check", default: 0,
+                 label: __("Sesuaikan Saldo Awal profil PPh21 ke bulan sebelum masa baru"),
+                 description: __("Hanya untuk profil yang 'Saldo awal sampai bulan'-nya mencakup masa Posting Date baru. Nilai bulan dimundurkan (mis. 11 → 10); nominal saldo awal TIDAK diubah, jadi pastikan nominal hanya berisi s.d. bulan tersebut.")});
             const blocked = Boolean(ctx.running || (ctx.blocked || []).length);
             const dialog = new frappe.ui.Dialog({
                 title: __("Koreksi Payroll Entry {0}", [frm.doc.name]), size: "extra-large", fields,
@@ -148,6 +154,7 @@
         frappe.__pph21_correction_listener = true;
         frappe.realtime.on(EVENT, data => {
             if (!data) return;
+            if (frappe.hide_msgprint) frappe.hide_msgprint(true);  // tutup pesan "dijadwalkan"
             if (data.status === "success") {
                 frappe.msgprint({title: __("Koreksi Payroll Entry selesai"), indicator: "green",
                     message: __("{0} dikoreksi menjadi {1} ({2} slip).", [escape(data.old_payroll_entry),

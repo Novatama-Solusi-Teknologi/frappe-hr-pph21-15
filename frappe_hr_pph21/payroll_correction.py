@@ -106,12 +106,14 @@ def load_entry(name, for_update=False):
     return entry
 
 
-def check_permissions(entry, submit_slips):
+def check_permissions(entry, submit_slips, adjust_opening=0):
     checks = [("Payroll Entry", "cancel", entry), ("Payroll Entry", "create", None),
               ("Payroll Entry", "submit", None), ("Salary Slip", "cancel", None),
               ("Salary Slip", "create", None)]
     if submit_slips:
         checks.append(("Salary Slip", "submit", None))
+    if adjust_opening:
+        checks.append(("PPh21 Employee Tax Profile", "write", None))
     missing = [f"{doctype} ({ptype})" for doctype, ptype, doc in checks
                if not frappe.has_permission(doctype, ptype, doc=doc)]
     if missing:
@@ -164,6 +166,84 @@ def throw_if_blocked(blocked):
     frappe.throw("Slip PPh21 berikut sudah memiliki slip submitted pada masa yang lebih baru (atau urutan "
                  "berikutnya dalam masa yang sama). Batalkan slip tersebut terlebih dahulu, dari yang terbaru:"
                  "<br>" + "<br>".join(lines) + more, title="Koreksi tidak dapat dilakukan")
+
+
+def check_tax_profiles(entry, changed, adjust_opening=0):
+    """Posting Date baru harus punya profil PPh21 dan tidak masuk masa saldo awal.
+
+    Diperiksa sebelum cancel/enqueue agar kesalahan data muncul langsung di dialog,
+    bukan setelah job background membuat ulang seluruh slip lalu rollback.
+    Dengan adjust_opening, profil yang saldo awalnya mencakup masa baru dikembalikan
+    untuk disesuaikan setelah slip lama di-cancel (lihat adjust_opening_balances).
+    """
+    if "posting_date" not in changed:
+        return []
+    paid = getdate(changed["posting_date"])
+    employees = [row.employee for row in entry.get("employees") or [] if row.employee]
+    if not employees:
+        return []
+    enabled = frappe.get_all("Employee", filters={"name": ["in", employees], "pph21_enabled": 1}, pluck="name")
+    if not enabled:
+        return []
+    profiles = {p.employee: p for p in frappe.get_all("PPh21 Employee Tax Profile", filters={
+        "employee": ["in", enabled], "company": entry.company, "tax_year": paid.year,
+    }, fields=["name", "employee", "opening_through_month"])}
+    missing = [e for e in enabled if e not in profiles]
+    covered = [p for p in profiles.values() if paid.month <= cint(p.opening_through_month)]
+    problems = []
+    if covered and adjust_opening:
+        # Profil terkunci oleh slip submitted; hanya slip Payroll Entry ini yang ikut di-cancel.
+        others = frappe.get_all("Salary Slip", filters={
+            "pph21_tax_profile": ["in", [p.name for p in covered]], "docstatus": 1,
+            "payroll_entry": ["!=", entry.name],
+        }, fields=["name", "pph21_tax_profile"])
+        if others:
+            problems.append("Saldo awal tidak dapat disesuaikan karena profil masih dipakai slip submitted di luar "
+                            "Payroll Entry ini: " + ", ".join(f"{r.pph21_tax_profile} ({r.name})" for r in others[:20]))
+    elif covered:
+        rows = [f"{p.employee} ({p.name}, saldo awal s.d. bulan {cint(p.opening_through_month)})" for p in covered[:20]]
+        more = f"<br>... dan {len(covered) - 20} pegawai lain." if len(covered) > 20 else ""
+        problems.append(f"Posting Date {paid} masuk masa pajak {paid.month}/{paid.year}, tetapi saldo awal profil "
+                        f"PPh21 {len(covered)} pegawai sudah mencakup masa tersebut (tidak boleh dihitung dua kali):"
+                        "<br>" + "<br>".join(rows) + more
+                        + f"<br>Bila nominal saldo awal hanya berisi Januari s.d. bulan {paid.month - 1}, centang opsi "
+                        "<b>Sesuaikan Saldo Awal profil PPh21</b> pada dialog koreksi.")
+    if missing:
+        more = f" ... dan {len(missing) - 20} lainnya" if len(missing) > 20 else ""
+        problems.append(f"Belum ada PPh21 Employee Tax Profile tahun {paid.year} untuk: "
+                        + ", ".join(missing[:20]) + more)
+    if problems:
+        frappe.throw("<br><br>".join(problems) + "<br><br>Tidak ada data yang diubah.",
+                     title="Koreksi tidak dapat dilakukan")
+    return covered
+
+
+def adjust_opening_balances(profiles, paid, entry_name, reason):
+    """Mundurkan 'Saldo awal sampai bulan' ke bulan sebelum masa baru. Nominal tidak diubah.
+
+    Dijalankan setelah slip lama di-cancel (profil tidak lagi terkunci) dan sebelum slip
+    baru dibuat, dalam transaksi yang sama.
+    """
+    changes = []
+    target = paid.month - 1
+    for row in profiles:
+        doc = frappe.get_doc("PPh21 Employee Tax Profile", row.name, for_update=True)
+        old_value = cint(doc.opening_through_month)
+        new_value = target
+        joined = frappe.db.get_value("Employee", doc.employee, "date_of_joining")
+        amounts = [flt(doc.get(f)) for f in ("opening_gross", "opening_allowance", "opening_deductions", "opening_tax")]
+        if joined and getdate(joined).year == paid.year and getdate(joined).month > target and not any(amounts):
+            new_value = 0  # Masuk kerja setelah bulan target: tidak ada saldo awal.
+        doc.opening_through_month = new_value
+        try:
+            doc.save()
+        except Exception as exc:
+            frappe.throw(f"Profil {doc.name} ({doc.employee}): saldo awal tidak dapat diubah ke bulan {new_value}. "
+                         f"{strip_html(str(exc))} Tidak ada data yang diubah.")
+        doc.add_comment("Info", f"Saldo awal sampai bulan {old_value} → {new_value} oleh Koreksi Payroll Entry "
+                        f"{entry_name}. Nominal saldo awal tidak diubah. Alasan: {escape_html(reason)}")
+        changes.append(dict(profile=doc.name, employee=doc.employee, old=old_value, new=new_value))
+    return changes
 
 
 def generated_components(slip, cache=None):
@@ -266,17 +346,18 @@ def build_log(old, new, changed, reason, submit_slips, pairs):
                 slips=rows)
 
 
-def apply_correction(payroll_entry, values, reason, submit_slips=0):
+def apply_correction(payroll_entry, values, reason, submit_slips=0, adjust_opening=0):
     """Cancel, amend, dan salin slip dalam transaksi pemanggil. Tidak melakukan commit."""
     reason = (reason or "").strip()
     if len(reason) < 5:
         frappe.throw("Isi alasan koreksi (minimal 5 karakter).")
-    submit_slips = cint(submit_slips)
+    submit_slips, adjust_opening = cint(submit_slips), cint(adjust_opening)
     old = load_entry(payroll_entry, for_update=True)
-    check_permissions(old, submit_slips)
+    check_permissions(old, submit_slips, adjust_opening)
     changed = changed_values(old, values, editable_fields())
     rows = linked_slips(old.name)
     throw_if_blocked(blocking_slips(old.name, rows))
+    to_adjust = check_tax_profiles(old, changed, adjust_opening)
 
     cache = {}
     originals = [frappe.get_doc("Salary Slip", row.name) for row in rows]
@@ -286,6 +367,8 @@ def apply_correction(payroll_entry, values, reason, submit_slips=0):
     # HRMS: cancel slip dan jurnal. Override PPh21 menjaga slip submitted tetap ada (Cancelled).
     old.flags.pph21_correction = True
     old._cancel()  # Bukan cancel(): HRMS mengantrikan cancel >50 slip di luar transaksi ini.
+    opening = adjust_opening_balances(to_adjust, getdate(changed["posting_date"]), old.name, reason) \
+        if to_adjust else []
 
     new = frappe.copy_doc(old, ignore_no_copy=False)
     new.docstatus = 0
@@ -324,6 +407,7 @@ def apply_correction(payroll_entry, values, reason, submit_slips=0):
 
     pairs = [(b, slip, slip_summary(slip, generated_components(slip, cache))) for b, slip in created]
     log = build_log(old, new, changed, reason, submit_slips, pairs)
+    log["opening_adjustments"] = opening
     new.db_set({"salary_slips_created": 1 if created else 0,
                 "salary_slips_submitted": 1 if submit_slips and created else 0,
                 "status": "Submitted", "error_message": "",
@@ -335,7 +419,7 @@ def apply_correction(payroll_entry, values, reason, submit_slips=0):
                     + (" dan disubmit" if submit_slips else " sebagai draft") + f". {fields}.")
     return dict(old_payroll_entry=old.name, payroll_entry=new.name, slips=len(created),
                 submitted=bool(submit_slips and created), component_differences=differences,
-                changed_fields=log["changed_fields"])
+                changed_fields=log["changed_fields"], opening_adjustments=len(opening))
 
 
 @frappe.whitelist()
@@ -361,14 +445,15 @@ def get_correction_context(payroll_entry):
 
 
 @frappe.whitelist(methods=["POST"])
-def correct_payroll_entry(payroll_entry, values, reason, submit_slips=0):
+def correct_payroll_entry(payroll_entry, values, reason, submit_slips=0, adjust_opening=0):
     if correction_running(payroll_entry):
         frappe.throw("Koreksi Payroll Entry ini sedang berjalan di background.")
     entry = load_entry(payroll_entry)
-    check_permissions(entry, cint(submit_slips))
+    check_permissions(entry, cint(submit_slips), cint(adjust_opening))
     changed = changed_values(entry, values, editable_fields())
     slips = linked_slips(entry.name)
     throw_if_blocked(blocking_slips(entry.name, slips))
+    check_tax_profiles(entry, changed, cint(adjust_opening))
     if len((reason or "").strip()) < 5:
         frappe.throw("Isi alasan koreksi (minimal 5 karakter).")
     workload = max(len(slips), len(entry.get("employees") or []))
@@ -376,10 +461,10 @@ def correct_payroll_entry(payroll_entry, values, reason, submit_slips=0):
         payload = {k: str(v) if v is not None else None for k, v in changed.items()}
         frappe.enqueue(JOB_METHOD, queue="long", timeout=3600, job_id=job_id(entry.name), deduplicate=True,
                        enqueue_after_commit=True, payroll_entry=entry.name, values=payload,
-                       reason=reason, submit_slips=cint(submit_slips))
+                       reason=reason, submit_slips=cint(submit_slips), adjust_opening=cint(adjust_opening))
         entry.add_comment("Info", f"Koreksi Payroll Entry dijadwalkan di background oleh {frappe.session.user}.")
         return dict(queued=True, payroll_entry=entry.name, slips=workload)
-    return apply_correction(payroll_entry, values, reason, submit_slips)
+    return apply_correction(payroll_entry, values, reason, submit_slips, adjust_opening)
 
 
 def _notify(user, subject, document_name):
@@ -390,11 +475,11 @@ def _notify(user, subject, document_name):
         frappe.log_error(title="PPh21: notifikasi koreksi Payroll Entry gagal")
 
 
-def run_correction(payroll_entry, values, reason, submit_slips=0):
+def run_correction(payroll_entry, values, reason, submit_slips=0, adjust_opening=0):
     """Background job: commit hanya bila seluruh koreksi berhasil."""
     user = frappe.session.user
     try:
-        result = apply_correction(payroll_entry, values, reason, submit_slips)
+        result = apply_correction(payroll_entry, values, reason, submit_slips, adjust_opening)
     except Exception as exc:
         frappe.db.rollback()
         message = strip_html(str(exc)) or exc.__class__.__name__

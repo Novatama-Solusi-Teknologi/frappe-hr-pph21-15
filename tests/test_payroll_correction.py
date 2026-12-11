@@ -112,12 +112,29 @@ class Doc(Box):
         self.world.accrual = [s.name for s in slips]
 
 
+class Profile(Doc):
+    def save(self):
+        used = [s for (dt, _), s in self.world.store.items() if dt == 'Salary Slip'
+                and s.docstatus == 1 and s.pph21_tax_profile == self.name]
+        if used:
+            raise ValueError('Profil sudah digunakan pada slip submitted.')
+        if self.employee == 'EMP-BAD':
+            raise ValueError('Tahun/bulan saldo awal tidak sesuai tanggal mulai bekerja.')
+        source = next(p for p in self.world.profiles if p['name'] == self.name)
+        source['opening_through_month'] = self.opening_through_month
+        self._log('save')
+
+
 class World:
     def __init__(self):
         self.store, self.events, self.comments = {}, [], []
         self.additional, self.tax, self.blocked, self.denied = {}, {}, {}, set()
         self.accrual = None
         self.counter = 0
+        self.pph21_enabled = {'EMP-1', 'EMP-2'}
+        self.other_slips, self.joined = [], {}
+        self.profiles = [dict(name=f'{e}-2026', employee=e, tax_year=2026, opening_through_month=0)
+                         for e in ('EMP-1', 'EMP-2')]
 
     def next_name(self, slip):
         if slip.amended_from:
@@ -143,7 +160,7 @@ class CorrectionTest(unittest.TestCase):
         frappe.get_doc = self.get_doc
         frappe.copy_doc = self.copy_doc
         frappe.get_all = self.get_all
-        frappe.db = Box(sql=self.sql)
+        frappe.db = Box(sql=self.sql, get_value=lambda dt, name, field: world.joined.get(name, date(2020, 1, 1)))
         utils = types.ModuleType('frappe.utils')
         utils.cint = lambda v: int(v or 0)
         utils.flt = lambda v, p=None: round(float(v or 0), p) if p is not None else float(v or 0)
@@ -197,6 +214,9 @@ class CorrectionTest(unittest.TestCase):
             values.setdefault('earnings', [])
             values.setdefault('deductions', [])
             return Doc(values)
+        if doctype == 'PPh21 Employee Tax Profile':
+            source = next(p for p in self.world.profiles if p['name'] == name)
+            return Profile(source, doctype=doctype)
         return self.world.store[(doctype, name)]
 
     def copy_doc(self, doc, ignore_no_copy=True):
@@ -208,6 +228,8 @@ class CorrectionTest(unittest.TestCase):
         return new
 
     def get_all(self, doctype, filters=None, fields=None, pluck=None, **kw):
+        if doctype == 'Salary Slip' and 'pph21_tax_profile' in filters:
+            return [Box(r) for r in self.world.other_slips if r['pph21_tax_profile'] in filters['pph21_tax_profile'][1]]
         if doctype == 'Salary Slip':
             rows = [Box(s) for (dt, _), s in self.world.store.items() if dt == doctype
                     and s.payroll_entry == filters['payroll_entry'] and s.docstatus < 2]
@@ -216,6 +238,11 @@ class CorrectionTest(unittest.TestCase):
             return ['JV-1'] if filters['reference_name'] == 'PE-001' else []
         if doctype == 'Journal Entry':
             return [Box(name='JV-1', voucher_type='Journal Entry', total_debit=10)]
+        if doctype == 'Employee':
+            return [e for e in filters['name'][1] if e in self.world.pph21_enabled]
+        if doctype == 'PPh21 Employee Tax Profile':
+            return [Box(p) for p in self.world.profiles if p['employee'] in filters['employee'][1]
+                    and p['tax_year'] == filters['tax_year']]
         raise AssertionError(doctype)
 
     def sql(self, query, values, pluck=False):
@@ -312,6 +339,58 @@ class CorrectionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Queued'):
             self.module.apply_correction('PE-001', {'posting_date': '2026-11-25'}, 'Salah tanggal')
         self.assertEqual(self.world.events, [])
+
+    def test_new_posting_date_inside_opening_balance_or_without_profile_is_rejected_before_cancel(self):
+        self.world.profiles[0]['opening_through_month'] = 11
+        queued = []
+        self.frappe.enqueue = lambda method, **kw: queued.append(method)
+        self.module.ASYNC_THRESHOLD = 1
+        with self.assertRaisesRegex(ValueError, r'masa pajak 11/2026.*EMP-1 \(EMP-1-2026, saldo awal s.d. bulan 11\)'):
+            self.module.correct_payroll_entry('PE-001', {'posting_date': '2026-11-28'}, 'Salah tanggal', 0)
+        with self.assertRaisesRegex(ValueError, 'saldo awal'):
+            self.module.apply_correction('PE-001', {'posting_date': '2026-11-28'}, 'Salah tanggal')
+        self.assertEqual((queued, self.world.events), ([], []))
+        # Desember tetap boleh; tahun 2027 tanpa profil ditolak.
+        self.module.check_tax_profiles(self.world.store[('Payroll Entry', 'PE-001')], {'posting_date': date(2026, 12, 28)})
+        with self.assertRaisesRegex(ValueError, 'tahun 2027 untuk: EMP-1, EMP-2'):
+            self.module.check_tax_profiles(self.world.store[('Payroll Entry', 'PE-001')], {'posting_date': date(2027, 1, 5)})
+        # Hanya periode berubah: profil tidak diperiksa.
+        self.module.check_tax_profiles(self.world.store[('Payroll Entry', 'PE-001')], {'start_date': date(2026, 11, 2)})
+
+    def test_opening_balance_can_be_moved_back_inside_the_same_correction(self):
+        for p in self.world.profiles:
+            p.update(opening_through_month=11, opening_gross=100, opening_tax=1)
+        self.world.profiles[1].update(opening_gross=0, opening_tax=0)
+        self.world.joined['EMP-2'] = date(2026, 11, 3)  # masuk November, tanpa saldo awal
+        self.world.denied.add(('PPh21 Employee Tax Profile', 'write'))
+        with self.assertRaisesRegex(ValueError, 'Tax Profile \\(write\\)'):
+            self.module.apply_correction('PE-001', {'posting_date': '2026-11-27'}, 'Salah tanggal', adjust_opening=1)
+        self.world.denied = set()
+        self.world.other_slips = [dict(name='SS-OTHER', pph21_tax_profile='EMP-1-2026')]
+        with self.assertRaisesRegex(ValueError, 'SS-OTHER'):
+            self.module.apply_correction('PE-001', {'posting_date': '2026-11-27'}, 'Salah tanggal', adjust_opening=1)
+        self.assertEqual(self.world.events, [])
+        self.world.other_slips = []
+        result = self.module.apply_correction('PE-001', {'posting_date': '2026-11-27'}, 'Salah tanggal', adjust_opening=1)
+        events = self.world.events
+        # Profil disimpan setelah slip lama di-cancel dan sebelum slip baru dibuat.
+        save = events.index(('save', 'PPh21 Employee Tax Profile', 'EMP-1-2026'))
+        self.assertLess(events.index(('cancel', 'Salary Slip', 'SS-EMP-1')), save)
+        self.assertLess(save, events.index(('insert', 'Salary Slip', 'SS-EMP-1-1')))
+        self.assertEqual([p['opening_through_month'] for p in self.world.profiles], [10, 0])
+        self.assertEqual(result['opening_adjustments'], 2)
+        log = json.loads(self.world.store[('Payroll Entry', 'PE-001-1')].pph21_correction_log)
+        self.assertEqual(log['opening_adjustments'], [
+            {'profile': 'EMP-1-2026', 'employee': 'EMP-1', 'old': 11, 'new': 10},
+            {'profile': 'EMP-2-2026', 'employee': 'EMP-2', 'old': 11, 'new': 0}])
+        self.assertTrue(any('11 → 10' in text for name, text in self.world.comments if name == 'EMP-1-2026'))
+
+    def test_opening_adjustment_failure_names_the_profile(self):
+        self.world.profiles.append(dict(name='EMP-BAD-2026', employee='EMP-BAD', tax_year=2026, opening_through_month=11))
+        self.world.pph21_enabled.add('EMP-BAD')
+        self.world.store[('Payroll Entry', 'PE-001')].employees.append(Box(employee='EMP-BAD'))
+        with self.assertRaisesRegex(ValueError, 'Profil EMP-BAD-2026 \\(EMP-BAD\\).*bulan 10.*tanggal mulai bekerja'):
+            self.module.apply_correction('PE-001', {'posting_date': '2026-11-27'}, 'Salah tanggal', adjust_opening=1)
 
     def test_large_payroll_is_queued_once_with_serialisable_values(self):
         queued = []

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.1 — 2026-12-11
+
+- Koreksi Payroll Entry memeriksa profil PPh21 untuk Posting Date baru **sebelum** cancel atau
+  antrean background: profil tahun baru yang belum ada dan masa yang sudah dicakup saldo awal
+  langsung ditolak di dialog beserta daftar pegawai/profil.
+- Opsi **Sesuaikan Saldo Awal profil PPh21**: untuk Posting Date yang salah masuk bulan
+  berikutnya, "Saldo awal sampai bulan" dimundurkan ke bulan sebelum masa baru (mis. 11 → 10)
+  dalam transaksi koreksi yang sama, setelah slip lama di-cancel. Nominal saldo awal tidak
+  diubah; perubahan dicatat di profil dan Log Koreksi.
+- Pesan "dijadwalkan" ditutup sebelum hasil koreksi background ditampilkan.
+
 ## 0.12.0 — 2026-12-10
 
 - Tombol **Koreksi Payroll Entry** pada Payroll Entry submitted: cancel dan amend dalam satu
