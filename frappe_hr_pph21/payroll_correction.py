@@ -123,7 +123,7 @@ def check_permissions(entry, submit_slips, adjust_opening=0):
 def linked_slips(payroll_entry):
     # Urutan pembuatan dipertahankan agar urutan slip dalam masa PPh21 tetap sama.
     return frappe.get_all("Salary Slip", filters={"payroll_entry": payroll_entry, "docstatus": ["<", 2]},
-                          fields=["name", "employee", "employee_name", "docstatus", "company",
+                          fields=["name", "employee", "employee_name", "docstatus", "company", "salary_structure",
                                   "pph21_tax_profile", "pph21_tax_year", "pph21_tax_month",
                                   "pph21_tax_sequence"],
                           order_by="creation asc, name asc")
@@ -246,6 +246,55 @@ def adjust_opening_balances(profiles, paid, entry_name, reason):
     return changes
 
 
+def check_structure_assignments(entry, changed, slips):
+    """Setiap slip baru memerlukan Salary Structure Assignment yang berlaku pada awal periode.
+
+    Sama dengan HRMS SalarySlip.set_salary_structure_assignment: assignment submitted untuk
+    struktur slip (salinan memakai struktur slip lama) dengan From Date <= tanggal mulai
+    aktual (tanggal masuk bila pegawai masuk di dalam periode). Semua pegawai bermasalah
+    dilaporkan sekaligus sebelum apa pun di-cancel.
+    """
+    start = getdate(changed.get("start_date") or entry.start_date)
+    end = getdate(changed.get("end_date") or entry.end_date)
+    structure = {row.employee: row.get("salary_structure") for row in slips}
+    employees = list(dict.fromkeys([row.employee for row in slips]
+                                   + [row.employee for row in entry.get("employees") or [] if row.employee]))
+    if not employees:
+        return
+    people = {e.name: e for e in frappe.get_all("Employee", filters={"name": ["in", employees]},
+                                                fields=["name", "employee_name", "date_of_joining"])}
+    assignments = frappe.get_all("Salary Structure Assignment", filters={
+        "employee": ["in", employees], "docstatus": 1, "from_date": ["<=", end],
+    }, fields=["employee", "salary_structure", "from_date"])
+    problems = []
+    for employee in employees:
+        person = people.get(employee) or frappe._dict(employee_name=employee)
+        joined = getdate(person.date_of_joining) if person.get("date_of_joining") else None
+        actual = joined if joined and start < joined <= end else start
+        wanted = structure.get(employee)
+        valid = [a for a in assignments if a.employee == employee and getdate(a.from_date) <= actual
+                 and (not wanted or a.salary_structure == wanted)]
+        if not valid:
+            current = sorted({f"{a.salary_structure} (dari {a.from_date})" for a in assignments if a.employee == employee})
+            note = f"; assignment yang ada: {', '.join(current)}" if current else "; tidak ada assignment submitted"
+            problems.append(f"{escape_html(person.employee_name or employee)} ({employee}): perlu "
+                            f"{escape_html(wanted or 'Salary Structure')} berlaku sejak {actual} atau sebelumnya{escape_html(note)}")
+    if problems:
+        more = f"<br>... dan {len(problems) - 30} pegawai lain." if len(problems) > 30 else ""
+        frappe.throw(f"Salary Structure Assignment tidak sesuai untuk {len(problems)} pegawai:<br>"
+                     + "<br>".join(problems[:30]) + more
+                     + "<br><br>Perbaiki Salary Structure Assignment (struktur sama dengan slip lama, From Date "
+                       "pada/sebelum awal periode), lalu ulangi koreksi. Tidak ada data yang diubah.",
+                     title="Koreksi tidak dapat dilakukan")
+
+
+def _clear_messages():
+    try:
+        frappe.local.message_log = []
+    except Exception:
+        pass
+
+
 def generated_components(slip, cache=None):
     """Baris otomatis PPh21; dihitung ulang, tidak disalin dan tidak dibandingkan."""
     cache = {} if cache is None else cache
@@ -358,6 +407,7 @@ def apply_correction(payroll_entry, values, reason, submit_slips=0, adjust_openi
     rows = linked_slips(old.name)
     throw_if_blocked(blocking_slips(old.name, rows))
     to_adjust = check_tax_profiles(old, changed, adjust_opening)
+    check_structure_assignments(old, changed, rows)
 
     cache = {}
     originals = [frappe.get_doc("Salary Slip", row.name) for row in rows]
@@ -380,17 +430,30 @@ def apply_correction(payroll_entry, values, reason, submit_slips=0, adjust_openi
     new.insert()
     new.submit()
 
-    created, covered = [], set()
-    for original in originals:
-        slip = corrected_slip(original, new, cache, was_submitted=original.name in submitted_before)
-        slip.insert()
-        created.append((before[original.name], slip))
-        covered.add(original.employee)
-    for employee in [row.employee for row in new.employees if row.employee not in covered]:
-        slip = fresh_slip(new, employee)
-        slip.insert()
-        created.append((None, slip))
+    created, covered, failed = [], set(), []
+
+    def insert(slip, before_summary, employee):
+        # Lanjutkan ke pegawai berikutnya agar semua masalah dilaporkan sekaligus;
+        # transaksi tetap di-rollback seluruhnya bila ada satu yang gagal.
+        try:
+            slip.insert()
+            created.append((before_summary, slip))
+        except Exception as exc:
+            failed.append(f"{escape_html(slip.get('employee_name') or employee)} ({employee}): "
+                          + (strip_html(str(exc)) or exc.__class__.__name__))
+            _clear_messages()
         covered.add(employee)
+
+    for original in originals:
+        insert(corrected_slip(original, new, cache, was_submitted=original.name in submitted_before),
+               before[original.name], original.employee)
+    for employee in [row.employee for row in new.employees if row.employee not in covered]:
+        insert(fresh_slip(new, employee), None, employee)
+    if failed:
+        more = f"<br>... dan {len(failed) - 30} pegawai lain." if len(failed) > 30 else ""
+        frappe.throw(f"Salary Slip {len(failed)} pegawai gagal dibuat:<br>" + "<br>".join(failed[:30]) + more
+                     + "<br><br>Seluruh koreksi dibatalkan; data lama tidak berubah.",
+                     title="Koreksi tidak dapat dilakukan")
 
     if submit_slips and created:
         frappe.flags.via_payroll_entry = True  # Tidak mengirim ulang email slip.
@@ -454,6 +517,7 @@ def correct_payroll_entry(payroll_entry, values, reason, submit_slips=0, adjust_
     slips = linked_slips(entry.name)
     throw_if_blocked(blocking_slips(entry.name, slips))
     check_tax_profiles(entry, changed, cint(adjust_opening))
+    check_structure_assignments(entry, changed, slips)
     if len((reason or "").strip()) < 5:
         frappe.throw("Isi alasan koreksi (minimal 5 karakter).")
     workload = max(len(slips), len(entry.get("employees") or []))

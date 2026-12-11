@@ -84,6 +84,18 @@ pakai opsi ini; nominal perlu dikoreksi terlebih dahulu.
 Tanpa opsi ini, dialog langsung menampilkan daftar profil yang bermasalah dan tidak ada data
 yang diubah. Pemeriksaan yang sama juga menolak Posting Date di tahun yang belum punya profil.
 
+## Salary Structure Assignment (0.12.2)
+
+Slip salinan memakai **Salary Structure slip lama**. HRMS mewajibkan Salary Structure Assignment
+submitted untuk struktur tersebut dengan From Date pada/sebelum awal periode (atau tanggal
+masuk bila pegawai masuk di tengah periode). Bila assignment diubah setelah payroll asli dibuat
+(di-cancel/amend, struktur diganti, From Date dimundurkan), koreksi ditolak sebelum ada data
+yang berubah, dengan daftar seluruh pegawai bermasalah dan assignment yang ada.
+
+Perbaikan: buat/amend Salary Structure Assignment pegawai tersebut dengan struktur yang sama
+dengan slip lama dan From Date pada/sebelum awal periode, lalu ulangi koreksi. Error lain saat
+membuat slip juga dilaporkan sekaligus untuk semua pegawai.
+
 ## Izin
 
 Pengguna memerlukan izin Payroll Entry: Cancel, Create, Submit; Salary Slip: Cancel, Create;
@@ -108,7 +120,7 @@ dengan izin Cancel dan Create Payroll Entry.
 
 ## Langkah upgrade
 
-1. Deploy source **0.12.1** (atau 0.12.0) ke `apps/frappe_hr_pph21`.
+1. Deploy source **0.12.2** ke `apps/frappe_hr_pph21`.
 2. `bench --site <site> migrate` — menambahkan field Payroll Entry **Alasan Koreksi**,
    **Ringkasan Koreksi**, dan **Log Koreksi (JSON)** (tersembunyi).
 3. `bench build --app frappe_hr_pph21` lalu reload Desk.

@@ -59,6 +59,8 @@ class Doc(Box):
 
     def insert(self):
         if self.doctype == 'Salary Slip':
+            if self.employee in self.world.insert_errors:
+                raise ValueError(self.world.insert_errors[self.employee])
             self.name = self.world.next_name(self)
             # Simulasi validate: slip kosong ditarik dari struktur, AS dimasukkan ulang,
             # PPh21 dihitung dengan masa baru.
@@ -133,6 +135,9 @@ class World:
         self.counter = 0
         self.pph21_enabled = {'EMP-1', 'EMP-2'}
         self.other_slips, self.joined = [], {}
+        self.assignments = [dict(employee=e, salary_structure='Struktur Kantor', from_date=date(2026, 1, 1))
+                            for e in ('EMP-1', 'EMP-2', 'EMP-3')]
+        self.insert_errors = {}
         self.profiles = [dict(name=f'{e}-2026', employee=e, tax_year=2026, opening_through_month=0)
                          for e in ('EMP-1', 'EMP-2')]
 
@@ -197,6 +202,7 @@ class CorrectionTest(unittest.TestCase):
                        docstatus=docstatus, payroll_entry='PE-001', company='PT PUP', posting_date=pe.posting_date,
                        start_date=pe.start_date, end_date=pe.end_date, payroll_frequency='Monthly', currency='IDR',
                        exchange_rate=1, journal_entry='JV-1' if docstatus else None, status='Submitted',
+                       salary_structure='Struktur Kantor',
                        pph21_tax_profile='PROF-' + employee, pph21_tax_year=2026, pph21_tax_month=12,
                        pph21_tax_sequence=1, pph21_tax_withholding=500, pph21_tax_snapshot=snapshot,
                        gross_pay=13500000, total_deduction=500, net_pay=13499500,
@@ -238,6 +244,12 @@ class CorrectionTest(unittest.TestCase):
             return ['JV-1'] if filters['reference_name'] == 'PE-001' else []
         if doctype == 'Journal Entry':
             return [Box(name='JV-1', voucher_type='Journal Entry', total_debit=10)]
+        if doctype == 'Employee' and fields:
+            return [Box(name=e, employee_name=e.title(), date_of_joining=self.world.joined.get(e, date(2020, 1, 1)))
+                    for e in filters['name'][1]]
+        if doctype == 'Salary Structure Assignment':
+            return [Box(a) for a in self.world.assignments if a['employee'] in filters['employee'][1]
+                    and a['from_date'] <= filters['from_date'][1]]
         if doctype == 'Employee':
             return [e for e in filters['name'][1] if e in self.world.pph21_enabled]
         if doctype == 'PPh21 Employee Tax Profile':
@@ -388,9 +400,36 @@ class CorrectionTest(unittest.TestCase):
     def test_opening_adjustment_failure_names_the_profile(self):
         self.world.profiles.append(dict(name='EMP-BAD-2026', employee='EMP-BAD', tax_year=2026, opening_through_month=11))
         self.world.pph21_enabled.add('EMP-BAD')
+        self.world.assignments.append(dict(employee='EMP-BAD', salary_structure='Struktur Kantor', from_date=date(2026, 1, 1)))
         self.world.store[('Payroll Entry', 'PE-001')].employees.append(Box(employee='EMP-BAD'))
         with self.assertRaisesRegex(ValueError, 'Profil EMP-BAD-2026 \\(EMP-BAD\\).*bulan 10.*tanggal mulai bekerja'):
             self.module.apply_correction('PE-001', {'posting_date': '2026-11-27'}, 'Salah tanggal', adjust_opening=1)
+
+    def test_missing_structure_assignment_is_reported_for_everyone_before_cancel(self):
+        self.world.assignments[0].update(from_date=date(2026, 11, 2))  # EMP-1: mulai setelah awal periode
+        self.world.assignments[1].update(salary_structure='Struktur Baru')  # EMP-2: struktur diganti
+        self.world.assignments.pop()  # EMP-3 (tanpa slip lama): tidak ada assignment
+        self.module.ASYNC_THRESHOLD = 1
+        self.frappe.enqueue = lambda *a, **k: self.fail('tidak boleh diantrikan')
+        pattern = (r'3 pegawai.*EMP-1.*Struktur Kantor berlaku sejak 2026-11-01.*Struktur Kantor \(dari 2026-11-02\)'
+                   r'.*EMP-2.*Struktur Baru.*EMP-3.*tidak ada assignment')
+        with self.assertRaisesRegex(ValueError, pattern):
+            self.module.correct_payroll_entry('PE-001', {'posting_date': '2026-11-27'}, 'Salah tanggal', 0)
+        with self.assertRaisesRegex(ValueError, 'EMP-2'):
+            self.module.apply_correction('PE-001', {'posting_date': '2026-11-27'}, 'Salah tanggal')
+        self.assertEqual(self.world.events, [])
+        # Pegawai yang masuk di tengah periode cukup punya assignment sejak tanggal masuk.
+        self.world.assignments = [dict(employee=e, salary_structure='Struktur Kantor', from_date=date(2026, 11, 10))
+                                  for e in ('EMP-1', 'EMP-2', 'EMP-3')]
+        self.world.joined = {e: date(2026, 11, 10) for e in ('EMP-1', 'EMP-2', 'EMP-3')}
+        self.module.check_structure_assignments(self.world.store[('Payroll Entry', 'PE-001')], {}, [
+            Box(employee='EMP-1', salary_structure='Struktur Kantor')])
+
+    def test_every_failing_slip_is_listed_and_nothing_is_kept(self):
+        self.world.insert_errors = {'EMP-1': 'Error A', 'EMP-3': 'Error <b>C</b>'}
+        with self.assertRaisesRegex(ValueError, r'2 pegawai gagal.*\(EMP-1\): Error A.*\(EMP-3\): Error <b>C</b>'):
+            self.module.apply_correction('PE-001', {'posting_date': '2026-11-27'}, 'Salah tanggal')
+        self.assertIn(('insert', 'Salary Slip', 'SS-NEW-1'), self.world.events)  # EMP-2 tetap dicoba
 
     def test_large_payroll_is_queued_once_with_serialisable_values(self):
         queued = []

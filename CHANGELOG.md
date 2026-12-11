@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.2 — 2026-12-11
+
+- Koreksi Payroll Entry memeriksa **Salary Structure Assignment** seluruh pegawai sebelum cancel
+  atau antrean background: assignment submitted dengan struktur slip lama dan From Date pada/
+  sebelum awal periode (atau tanggal masuk). Semua pegawai bermasalah ditampilkan sekaligus
+  beserta assignment yang ada.
+- Bila pembuatan slip baru gagal, seluruh pegawai tetap dicoba dan semua error dilaporkan dalam
+  satu pesan; transaksi tetap di-rollback seluruhnya.
+
 ## 0.12.1 — 2026-12-11
 
 - Koreksi Payroll Entry memeriksa profil PPh21 untuk Posting Date baru **sebelum** cancel atau
